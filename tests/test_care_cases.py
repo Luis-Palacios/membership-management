@@ -11,6 +11,7 @@ from care_db_support import CareDbTestCase
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from membership_management.api.church_time import church_today
 from membership_management.api.dependencies import get_members_db
 from membership_management.api.jwt_auth import AuthClaims, get_current_claims
 from membership_management.api.main import app
@@ -468,3 +469,123 @@ class AudienceTest(CareRoutesTestCase):
             "/care-log/audience", json={"careCaseId": care_id, "participants": [self.lena.id]}
         )
         self.assertEqual(404, response.status_code)
+
+
+class ListsTest(CareRoutesTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        today = church_today()
+        visible = CareVisibility.PEOPLES_LEADERS
+        owner = [self.lena]
+        self.urgent = self.care(
+            self.elder,
+            [self.pia],
+            owners=owner,
+            urgent=True,
+            check_in=today + timedelta(days=9),
+            title="Urgent",
+        )
+        self.overdue = self.care(
+            self.elder, [self.pia], owners=owner, check_in=today - timedelta(days=4), title="Overdue"
+        )
+        self.due = self.care(self.elder, [self.pia], owners=owner, check_in=today, title="Due")
+        self.later = self.care(
+            self.elder, [self.pia], owners=owner, check_in=today + timedelta(days=9), title="Later"
+        )
+        self.ownerless = self.care(
+            self.elder, [self.pia], check_in=today + timedelta(days=9), title="Ownerless"
+        )
+        self.closed = self.care(
+            self.elder, [self.pia], owners=owner, status=CareStatus.CLOSED, title="Closed"
+        )
+        self.elsewhere = self.care(
+            self.elder, [self.pablo], owners=[self.luis], visibility=visible, title="Elsewhere"
+        )
+        self.db.commit()
+
+    def titles(self, query: str, who: tuple[Member, dict[str, list[str]]] | None = None) -> list[str]:
+        if who is not None:
+            self.as_(*who)
+        response = self.client.get(f"/care-cases?{query}")
+        self.assertEqual(200, response.status_code, response.text)
+        return [item["title"] for item in response.json()["items"]]
+
+    def test_attention_order_for_an_elder(self) -> None:
+        self.assertEqual(
+            ["Urgent", "Overdue", "Due", "Ownerless", "Elsewhere"][:3],
+            self.titles("tab=attention")[:3],
+        )
+        self.assertNotIn("Later", self.titles("tab=attention"))
+        self.assertNotIn("Closed", self.titles("tab=attention"))
+
+    def test_a_leader_sees_her_own_and_the_ownerless_ones_she_can_open(self) -> None:
+        titles = self.titles("tab=attention", (self.lena, LEADER))
+        self.assertEqual(["Urgent", "Overdue", "Due", "Ownerless"], titles)
+
+    def test_a_leader_does_not_see_other_groups_cares(self) -> None:
+        self.assertNotIn("Elsewhere", self.titles("tab=open", (self.lena, LEADER)))
+        self.assertIn("Elsewhere", self.titles("tab=open", (self.luis, LEADER)))
+
+    def test_open_closed_mine_urgent_and_group(self) -> None:
+        self.assertEqual(
+            {"Urgent", "Overdue", "Due", "Later", "Ownerless", "Elsewhere"}, set(self.titles("tab=open"))
+        )
+        self.assertEqual(["Closed"], self.titles("tab=closed"))
+        self.as_(self.lena, LEADER)
+        self.assertEqual({"Urgent", "Overdue", "Due", "Later"}, set(self.titles("tab=open&mine=true")))
+        self.assertEqual(["Urgent"], self.titles("tab=open&urgent=true"))
+        self.assertEqual(200, self.client.get(f"/care-cases?tab=open&groupId={self.g1.id}").status_code)
+        self.assertEqual(404, self.client.get(f"/care-cases?tab=open&groupId={self.g2.id}").status_code)
+        self.assertEqual(404, self.client.get("/care-cases?tab=open&groupId=999999").status_code)
+
+    def test_unread_follows_the_other_persons_update(self) -> None:
+        self.assertEqual([], self.titles("tab=unread"))  # the elder wrote every update
+        unread = self.titles("tab=unread", (self.lena, LEADER))
+        self.assertEqual({"Urgent", "Overdue", "Due", "Later", "Ownerless", "Closed"}, set(unread))
+        self.client.post(f"/care-cases/{self.later.id}/read")
+        self.assertNotIn("Later", self.titles("tab=unread"))
+
+    def test_paging_and_the_tab_is_required(self) -> None:
+        body = self.client.get("/care-cases?tab=open&pageSize=2&page=2").json()
+        self.assertEqual((6, 2, 2), (body["total"], body["page"], body["pageSize"]))
+        self.assertEqual(2, len(body["items"]))
+        for query in ("", "tab=prayer", "tab=nope"):
+            response = self.client.get(f"/care-cases?{query}")
+            self.assertEqual((422, "tab"), (response.status_code, response.json()["code"]))
+        self.assertEqual(422, self.client.get("/care-cases?tab=open&pageSize=101").status_code)
+
+    def test_a_row_carries_what_the_list_shows(self) -> None:
+        body = self.client.get("/care-cases?tab=open&urgent=true").json()["items"][0]
+        self.assertEqual("later", body["checkIn"])
+        self.assertEqual([self.lena.id], [o["memberId"] for o in body["owners"]])
+        self.assertEqual([self.g1.id], [g["id"] for g in body["groups"]])
+        self.assertEqual([self.pia.id], [p["memberId"] for p in body["people"]])
+        self.assertFalse(body["needsOwner"])
+
+    def test_counts(self) -> None:
+        counts = self.client.get("/care-cases/counts").json()
+        self.assertEqual(
+            {"attention": 4, "open": 6, "unread": 0, "prayer": 0, "closed": 1, "badge": 1},
+            counts,
+        )
+        self.as_(self.lena, LEADER)
+        counts = self.client.get("/care-cases/counts").json()
+        # Own cares overdue or due: two. Ownerless doesn't count for a leader.
+        self.assertEqual((4, 2), (counts["attention"], counts["badge"]))
+
+    def test_prayer_summaries_reach_cares_the_caller_cannot_open(self) -> None:
+        for care, text in ((self.later, "Pray for Pia"), (self.elsewhere, "Pray for Pablo")):
+            care.prayer_summary = text
+            care.prayer_summary_at = datetime.now(UTC)
+            care.prayer_summary_by_member_id = self.elder.id
+        self.closed.prayer_summary = "Old"
+        self.closed.prayer_summary_at = datetime.now(UTC)
+        self.closed.prayer_summary_by_member_id = self.elder.id
+        self.db.commit()
+        self.as_(self.lena, LEADER)
+        rows = self.client.get("/care-cases/prayer-summaries").json()
+        self.assertEqual({"Pray for Pia", "Pray for Pablo"}, {r["text"] for r in rows})
+        by_text = {r["text"]: r for r in rows}
+        self.assertEqual("Later", by_text["Pray for Pia"]["careCase"]["title"])
+        self.assertIsNone(by_text["Pray for Pablo"]["careCase"])
+        self.assertEqual(2, self.client.get("/care-cases/counts").json()["prayer"])

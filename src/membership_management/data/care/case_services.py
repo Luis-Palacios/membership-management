@@ -136,7 +136,7 @@ def care_people_viewer(viewer: CareLogViewer) -> CareLogViewer:
     return replace(viewer, sees_all=viewer.care_all)
 
 
-def _care_query() -> Select[tuple[CareCase]]:
+def care_query() -> Select[tuple[CareCase]]:
     return select(CareCase).options(
         selectinload(CareCase.people).options(
             joinedload(CareCasePerson.member), joinedload(CareCasePerson.guest)
@@ -148,7 +148,7 @@ def _care_query() -> Select[tuple[CareCase]]:
 
 
 def get_care(session: Session, care_id: int) -> CareCase | None:
-    return session.scalars(_care_query().where(CareCase.id == care_id)).one_or_none()
+    return session.scalars(care_query().where(CareCase.id == care_id)).one_or_none()
 
 
 def care_can_open(session: Session, viewer: CareLogViewer, care_id: int) -> bool:
@@ -172,7 +172,7 @@ def _lock_care(session: Session, care_id: int) -> CareCase:
     if locked is None:
         raise CareNotFoundError
     care = session.scalars(
-        _care_query().where(CareCase.id == care_id).execution_options(populate_existing=True)
+        care_query().where(CareCase.id == care_id).execution_options(populate_existing=True)
     ).one()
     return care
 

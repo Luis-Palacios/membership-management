@@ -18,17 +18,36 @@ from membership_management.api.jwt_auth import get_current_claims, require_permi
 from membership_management.api.rate_limit import default_user_rate_limit
 from membership_management.api.schemas.care_cases import (
     CareCaseDetailSchema,
+    CareCaseListSchema,
+    CareCaseRowSchema,
     CareCaseStartSchema,
     CareCaseUpdateSchema,
+    CareCountsSchema,
+    CareLastUpdateSchema,
     CareLinkBodySchema,
     CareMovePreviewSchema,
     CareOwnerBodySchema,
     CareOwnerChangeSchema,
+    CarePrayerRowSchema,
+    CareRefSchema,
+    CareRowGroupSchema,
+    CareRowPersonSchema,
     CareSourceInputSchema,
     CareStatusBodySchema,
     CareWhoSchema,
 )
 from membership_management.api.schemas.care_log import CareLogSourceInputSchema, CarePersonRefSchema
+from membership_management.data.care.case_lists import (
+    DEFAULT_PAGE_SIZE,
+    MAX_PAGE_SIZE,
+    TABS,
+    care_counts,
+    care_rows,
+    group_exists,
+    list_care_ids,
+    prayer_summaries,
+    read_marks,
+)
 from membership_management.data.care.case_services import (
     CareChanges,
     CareConflictError,
@@ -39,7 +58,9 @@ from membership_management.data.care.case_services import (
     add_link,
     add_owner,
     care_can_open,
+    check_in_state,
     get_care,
+    is_unread,
     mark_read,
     move_preview,
     owner_members,
@@ -221,6 +242,137 @@ def post_care(
     ) as exc:
         raise http_error(exc) from exc
     return detail_of(db, ctx, care_id)
+
+
+@router.get(
+    "",
+    name="list_cares",
+    description=(
+        "The Care list, one tab at a time (attention, open, unread, closed): only cares the caller can open"
+    ),
+    dependencies=[_can_view],
+)
+def get_cares(
+    db: MembersSessionDep,
+    ctx: CareContextDep,
+    tab: str = "",
+    mine: bool = False,
+    urgent: bool = False,
+    group_id: Annotated[int | None, Query(alias="groupId")] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(alias="pageSize", ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
+) -> CareCaseListSchema:
+    if tab not in TABS:
+        raise CodedHTTPError(422, "The tab is attention, open, unread or closed.", "tab")
+    if group_id is not None:
+        # The care log's reach: `care: all` and `careLog: all` any group, otherwise the groups they lead.
+        reach = ctx.viewer.care_all or ctx.viewer.sees_all
+        reach = reach or (ctx.group_scope is not None and ctx.group_scope.includes(group_id))
+        if not reach or not group_exists(db, group_id):
+            raise HTTPException(status_code=404, detail="Small group not found.")
+    today = church_today()
+    ids, total = list_care_ids(
+        db,
+        ctx.viewer,
+        tab,
+        today=today,
+        mine=mine,
+        urgent=urgent,
+        group_id=group_id,
+        page=page,
+        page_size=page_size,
+    )
+    rows = care_rows(db, ctx.viewer, ids)
+    marks = read_marks(db, ids, ctx.claims.sub)
+    return CareCaseListSchema(
+        items=[
+            CareCaseRowSchema(
+                id=row.care.id,
+                title=row.care.title,
+                status=row.care.status,
+                urgent=row.care.urgent,
+                visibility=row.care.visibility,
+                people=[
+                    CareRowPersonSchema(
+                        member_id=p.member_id,
+                        guest_id=p.guest_id,
+                        name=p.member.name if p.member is not None else p.guest.name if p.guest else "",
+                    )
+                    for p in row.care.people
+                ],
+                groups=[CareRowGroupSchema(id=g.id, name=g.name) for g in row.groups],
+                owners=[CareWhoSchema(member_id=o.member_id, name=o.member.name) for o in row.care.owners],
+                needs_owner=not row.care.owners,
+                next_check_in_on=row.care.next_check_in_on,
+                check_in=check_in_state(row.care.next_check_in_on, today),
+                last_update=(
+                    CareLastUpdateSchema(
+                        at=row.last_update.at,
+                        by=CareWhoSchema(
+                            member_id=row.last_update.by_member_id, name=row.last_update.by_name
+                        ),
+                        text=row.last_update.text,
+                        event_kind=row.last_update.event_kind,
+                    )
+                    if row.last_update is not None
+                    else None
+                ),
+                unread=is_unread(row.care, marks.get(row.care.id), ctx.claims.sub),
+                last_activity_at=row.care.last_activity_at,
+            )
+            for row in rows
+        ],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get(
+    "/counts",
+    name="care_counts",
+    description="The numbers on the Care tabs and the sidebar badge",
+    dependencies=[_can_view],
+)
+def get_counts(db: MembersSessionDep, ctx: CareContextDep) -> CareCountsSchema:
+    counts = care_counts(db, ctx.viewer, today=church_today())
+    return CareCountsSchema(
+        attention=counts.attention,
+        open=counts.open,
+        unread=counts.unread,
+        prayer=counts.prayer,
+        closed=counts.closed,
+        badge=counts.badge,
+    )
+
+
+@router.get(
+    "/prayer-summaries",
+    name="care_prayer_summaries",
+    description=(
+        "The prayer summaries shared from open and monitoring cares, whatever the caller can open: the "
+        "care (id and title) only comes with the ones they can"
+    ),
+    dependencies=[_can_view],
+)
+def get_prayer_summaries(db: MembersSessionDep, ctx: CareContextDep) -> list[CarePrayerRowSchema]:
+    return [
+        CarePrayerRowSchema(
+            text=summary.text,
+            shared_by=(
+                CareWhoSchema(member_id=summary.shared_by.id, name=summary.shared_by.name)
+                if summary.shared_by is not None
+                else None
+            ),
+            shared_at=summary.shared_at,
+            care_case=(
+                CareRefSchema(id=summary.care_id, title=summary.care_title or "")
+                if summary.care_id is not None
+                else None
+            ),
+        )
+        for summary in prayer_summaries(db, ctx.viewer)
+    ]
 
 
 @router.get(

@@ -181,6 +181,75 @@ class CareLinkBodySchema(CamelModel):
     source: CareSourceInputSchema
 
 
+class CareRefSchema(CamelModel):
+    """A care as another page mentions it (only for cares the caller can open)."""
+
+    id: int
+    title: str
+
+
+class CareRowPersonSchema(CamelModel):
+    member_id: int | None
+    guest_id: int | None
+    name: str
+
+
+class CareRowGroupSchema(CamelModel):
+    id: int
+    name: str
+
+
+class CareLastUpdateSchema(CamelModel):
+    """The newest thing in the care for the caller: an entry they see (`text`) or an event (`eventKind`)."""
+
+    at: datetime
+    by: CareWhoSchema | None
+    text: str | None
+    event_kind: str | None
+
+
+class CareCaseRowSchema(CamelModel):
+    id: int
+    title: str
+    status: CareStatus
+    urgent: bool
+    visibility: CareVisibility
+    people: list[CareRowPersonSchema]
+    groups: list[CareRowGroupSchema]
+    owners: list[CareWhoSchema]
+    needs_owner: bool
+    next_check_in_on: date | None
+    check_in: CheckInValue
+    last_update: CareLastUpdateSchema | None
+    unread: bool
+    last_activity_at: datetime
+
+
+class CareCaseListSchema(CamelModel):
+    items: list[CareCaseRowSchema]
+    total: int
+    page: int
+    page_size: int
+
+
+class CareCountsSchema(CamelModel):
+    attention: int
+    open: int
+    unread: int
+    prayer: int
+    closed: int
+    # The sidebar's number: the caller's own cares overdue or due, and with `care: all` those with no owner.
+    badge: int
+
+
+class CarePrayerRowSchema(CamelModel):
+    text: str
+    shared_by: CareWhoSchema | None
+    shared_at: datetime
+    # Null when the caller can't open the care: the summary alone is shared (rule 32).
+    care_case: CareRefSchema | None
+
+
 class CareMovePreviewSchema(CamelModel):
     """What moving an entry under a care would do to who sees it (rule 34). `participants` keep the entry
     whatever `change` says; its author always does."""
