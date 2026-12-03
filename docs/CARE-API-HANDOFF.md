@@ -38,8 +38,11 @@ Work through it **stage by stage**, one reviewable commit per stage. Part 1 is b
   stage 2 (`care`) before stage 7. If they aren't in the JWT yet, say so and stop at the end of the
   migration stage. Don't stub permissions in committed code.
 - **Stage 11 (owner options)** needs auth-server's `GET /internal/users/with-permission` from report
-  conversations Part 2 (`REPORT-CONVERSATIONS-EMAIL-API-HANDOFF.md`). The cross-repo spec puts all of
-  care after that work; if the endpoint still isn't on `main` when stage 11 starts, say so and stop.
+  conversations Part 2 (`REPORT-CONVERSATIONS-EMAIL-API-HANDOFF.md`). *(December 3, 2026)* It is on
+  `main`, and so is its client here: `users_with_permissions(permissions)` in
+  `notifications/auth_server.py` (answer `{ userIds }`, banned users left out). The permission name
+  `care:view` is a string the client passes; auth-server's `care` resource ships in parallel and the
+  code reads `care: all | view | create | update` from the JWT `perms`.
 
 Keep the existing conventions:
 - Routes call `services.py` directly; `queries.py` builds `Select`s; `results.py` holds `NamedTuple`s
@@ -89,7 +92,8 @@ Keep the existing conventions:
 | 1d.4 Docs (Part 1d) | ✅ | `ae390a0` |
 | Review fixes (Part 1d): seeded queue submittable, past plans created at submit, `dropUnreachable` / `droppable`, PATCH reloads under the lock | ✅ | `3b35efa` |
 | PR review fixes (#84): report deleted before the lock is 404, viewers built under the lock (no `retry` reason), unused code, `ctx.member` | ✅ | the commit "Address the #84 review notes" |
-| **Part 2, branch `feature/care`** | | |
+| **Part 2, branch `feature/care`** (spec rules 14–40, plus 3, 8, 9, 13, 47–72 where they meet) | | |
+| 0. Handoff brought up to date (*Part 2 decisions*) | ✅ | the commit "Update the care Part 2 handoff" |
 | 6. Migration, models, seed (care) | ⬜ | |
 | 7. Access, create, read, edit, status, owners, read marks | ⬜ | |
 | 8. Entries inside a care, check-ins, links, moving entries in | ⬜ | |
@@ -438,6 +442,126 @@ Keep the existing conventions:
   422 `care_draft` body gains `droppable`.
 - *(Part 1d, review)* **PATCH and DELETE reload the draft under the report's lock** (`queue_draft` takes
   `draft_id`, `delete_draft` too), so a draft deleted meanwhile is 404 (`DraftGoneError`), not a 500.
+
+#### Part 2 decisions (care; written December 3, 2026, before the build, on top of Parts 1b to 1d)
+
+The Part 2 section below was first written on November 6, 2026; these decisions bring it up to date with
+the spec and the code. Where they differ from the stage text, **these win** (the stages were edited to
+match).
+
+1. **One viewer.** `CareLogViewer` (`data/care/access_rules.py`) gains `care_all` (`care: all`) and
+   `care_view` (`care: view`), default false, so the one object that carries the caller's scopes answers
+   both the care log condition and the care condition. The access function is `care_visible_condition(viewer)`
+   in `data/care/queries.py` (rule 18, the only SQL definition) with `care_can_open(session, viewer, id)`
+   for one id; every route, list, count, timeline source and lookup uses it. `care: all` opens every care;
+   otherwise `care: view` and one of: an owner (`care_case_owners.user_id = sub`); `peoplesLeaders` with a
+   person of the care in the caller's members / guests scope; `allLeaders`. **Rule 43 / rule 8's "the
+   person never sees it"**: for the `peoplesLeaders` and `allLeaders` branches, a care with the caller's
+   own member among its people is not opened (an owner is an explicit grant and `care: all` sees all, as
+   `careLog: all` does).
+2. **Entries inside a care (rules 3, 8, 9, 18).** `care_log_visible_condition(viewer)` stays the one
+   condition behind every entry read (`GET /care-log/{id}`, `GET /care-log`, *Coming up*, the timeline,
+   notes, `GET /small-group-reports/{id}/care-log`, complete / cancel lookups). For an entry **without**
+   `care_case_id` nothing changes. For an entry **with** one: visible when the viewer holds `care: all`, or
+   is the **author**, or (the entry isn't about the viewer's own member and either the viewer is a
+   **participant** or can open the care, the care condition above). `careLog: all` alone does **not**
+   open an entry inside a care (the care's audience governs; elders and admins hold both). The
+   participant branch is what lets them see it outside the stream (page, timeline, calendar, report
+   section) without the care.
+3. **`careCase` on `CareLogEntrySchema`** is `{ id, title, status }` **only when the caller can open the
+   care**, null otherwise (and null for an entry outside any care): a participant who can't open it sees the
+   entry with no mention of the care (rules 19, 37, 55). `visibility` on the schema becomes **nullable**
+   (null inside a care). One query per response finds the openable cares of the entries.
+4. **`POST /care-log/audience` with `careCaseId`** (optional new field; the care must be openable by the
+   caller, else 404): `gains` is computed against the **care's audience**: a participant gains when they
+   couldn't open the care themselves (rule 18 with their own permissions from auth-server; their scope is
+   judged against the **care's** people; an owner of the care doesn't gain). `visibility` is ignored then
+   (accepted, not required), `people` may be empty. Never in `gains`: the caller, a participant who is one
+   of the entry's people, a member with no user, a banned or unknown user. `gains: null` when auth-server
+   can't be asked, as before.
+5. **Queuing into a care is refused** (rule 72's spirit: a queued entry has no care): `careCaseId` in a
+   `report_care_drafts` body is 422 `care_case` (the draft schemas gain the optional field only to refuse
+   it; it can't arrive silently). Entries created at the submit are never inside a care.
+6. **Entries inside a care** (stage 8): `POST /care-log` accepts `careCaseId` (the caller opens the care and
+   holds `care: update`, else 404 / 403 `care_update`); `visibility` sent is 422 `visibility` (the body's
+   default is gone: `visibility` is now optional, `leaders` outside a care); `people` may be none or any of the
+   **care's** people (422 `people` otherwise; the person scope isn't asked again, the care's audience
+   decides), up to 10; the API does not default them (staff-app prefills the care's people). `PATCH` of an
+   entry inside a care with `visibility` is 422 `visibility`. Complete, cancel, edit, delete and notes work as
+   before (author or participant). A deleted entry stays a stub in the stream ("Entry deleted · date").
+7. **Moving an entry in** (rules 34, 35): the entry's `visibility` column becomes **null**, its
+   **participants stay** (they keep seeing it, rule 9), its author keeps it; the entry's people must be
+   among the care's (422 `people`, "add them to the care first"). Who may move it: its author or `careLog:
+   all`, who sees it. An entry already inside a care is 409 `in_care` (there is no move between cares or out
+   in v1). Event `entryMoved`. **Move preview**: `GET /care-cases/move-preview?entryId=&careCaseId=|visibility=`
+   (not `/{id}/move-preview`: *Start care from an entry* has no care yet, so it sends the visibility the
+   form picked) answers `{ entryId, before: "leaders" | "private", after: CareVisibility, change:
+   "narrows" | "widens" | "same", participants: [{ memberId, name }], authorKeepsAccess: true }`. Ranks:
+   `private` 0, `peoplesLeaders` / `leaders` 1, `allLeaders` 2 (`private` entry: author, participants and
+   elders; `private` care: elders and owners); `participants` are people who keep the entry whatever the
+   change, so staff-app doesn't say "these people lose it" about them.
+8. **Prayer: one list route, `GET /care-cases/prayer-summaries`**, not `?tab=prayer`. Its rows aren't care
+   rows (they appear for cares the caller can't open and carry no title then), so the list route's `tab` is
+   `attention | open | unread | closed` (`prayer` is 422 `tab`), and `counts.prayer` stays. The spec's
+   contract line `tab=…|prayer|…` is the sketch it says the handoff fixes.
+9. **Deleting a report writes the events.** `delete_report` takes a `before_delete(session, report)` hook (the
+   care package imports the small groups services, so the route passes `unlink_report_sources`, as the
+   submit passes `create_queued_entries`): for each `care_case_links` row whose `source_report_id` is the
+   report, or whose conversation belongs to it, it writes an `unlinked` event (`{ linkId, reason:
+   "reportDeleted" }`) and bumps the care's activity, in the delete's transaction; the foreign keys then null
+   the ids (`ON DELETE SET NULL`), so the link row says `gone`. There is **no conversation delete path**
+   (threads go only with their report), so there is no other hook; the church-wide no-meeting undo deletes
+   no-meeting reports, which have no rows, sections or links. Care log entries sourced from them are
+   unchanged (Part 1: the kind stays, the ids go null, `source.gone`).
+10. **Owner picker and owner validation** use `users_with_permissions(["care:view"])` from
+    `notifications/auth_server.py`, joined to `members.user_id` (active members, by name, at most 10, `q`
+    optional). The set of user ids is cached 60 seconds per process (`owner_user_ids`). The call is made
+    **outside the transaction** (the route reads, `db.rollback()`s, asks, then writes). Failure is 503
+    `owners_unavailable` for the picker and for create / add-owner (they can't be checked); 422 `owner` for a
+    member with no user or whose user lacks `care: view` or is unknown / banned.
+11. **Storage names.** `care_cases.visibility` is stored and sent as `private` | `peoplesLeaders` |
+    `allLeaders`, event kinds as camelCase (`entryMoved`), like `source_section`'s `followUp`: no mapping
+    layer (the stage text had snake_case). Extra columns beyond the spec's table: `last_activity_by_user_id`
+    (unread is "someone else's update after your read mark", as `report_conversations.last_comment_user_id`),
+    `closed_by_user_id` (already in the stage text).
+12. **Events** keep ids and **snapshot names** in `data` (written once, never edited; a name that changes later
+    doesn't rewrite history). Exact `data` per kind is under *For the other repos*.
+13. **Stream order and size.** Newest first by creation time (`createdAt` of entries and events; a moved-in
+    entry keeps its own time, its move is the event); no paging in v1 (a care has dozens of items).
+14. **What bumps `last_activity_at`** (never moved back, with `last_activity_by_user_id`): starting, every
+    event, an entry created inside the care, completed or cancelled, an entry moved in. Edits, deletes and
+    notes don't.
+15. **Check-in.** Required at creation (422 `check_in` missing or before church today). Moves only with an update by
+    a manager: `POST /care-log` with `careCaseId` and `nextCheckInOn` (a non-manager sends it: 403 `owner`;
+    on a closed care 422 `check_in`; the response is `CareLogCreatedSchema`, the entry plus `nextCheckInOn`
+    (the care's date after the write) and `checkInMoved`), the status route when reopening (required) or
+    moving between open and monitoring (optional), nothing else. `PATCH /care-cases/{id}` doesn't take it.
+16. **Manage = owner or `care: all`**, plus `care: update` on the route; a manager action by someone else is
+    403 `owner`. Reads need `care: view`, start `care: create`, entries `careLog: create` + `care: update`,
+    take and links `care: update`. Writes need a linked member (409 `link`); the read mark doesn't.
+17. **Mutating routes return the whole detail** (`CareCaseDetailSchema`) so staff-app replaces its state;
+    `canOpen` is false only in the response to a write that took the caller's own access away (a leader who
+    removed themselves as the last owner of a `private` care, or who started one without owning it): the
+    next `GET` is 404.
+18. **Lists.** `GET /care-cases?tab=&mine=&urgent=&groupId=&page=&pageSize=` (`care: view`) answers `{ items,
+    total, page, pageSize }` (25 by default, 100 at most, the repo's other lists). `groupId` follows the care
+    log's reach (404 outside it). Attention (rule 39) excludes closed cares; its order is urgent first, then
+    overdue, due, later, ownerless ahead inside each, then newest activity. `counts` is
+    `{ attention, open, unread, prayer, closed, badge }`, none filtered by `mine` / `urgent` / `groupId`.
+19. **Timeline source `care`** sits after `careLog` and before reports on a date (so a care's *started* entry
+    is under the entries inside it): `{ kind: "care", date, event: "started" | "closed", care: { id, title,
+    status, visibility, owners } }` at the church date of `created_at` / `closed_at`, for each care about the
+    person the caller can open, in the range or, with `latest`, among the newest; picking a group hides them
+    (no group), cancelled doesn't apply. `counts.care` counts them. `earliestDate` includes them.
+20. **Linked lookup** `GET /care-cases/linked?reportIds=1,2,3` (`care: view`, at most 100 ids): one item per
+    link to a care the caller can open, `{ reportId, anchor, careCase: { id, title, status } }`. Entries carry
+    their care in `careCase` (3), and a care started from an entry has no link row (the entry itself is
+    linked: its `careCase`).
+21. **Tests** (need `CARE_TEST_DATABASE_URL`, as before): the condition for each visibility x owner / leader /
+    `all` / none, the participant rule, status and check-in rules, take and owners, moves, lists, counts and
+    badge, prayer summaries, the timeline source and the linked lookup; the migration was checked on
+    `care2-scratch` (upgrade, `alembic check`, `downgrade -1` + `upgrade head`) and the seed on the empty
+    `care2-seed`.
 
 ---
 
@@ -897,16 +1021,21 @@ has few). The `source` on each is the usual one.
 
 ## Stage 6: migration, models, seed
 
-**Enums:** `CareStatus` (`open`, `monitoring`, `closed`), `CareVisibility` (`private`,
-`peoples_leaders`, `all_leaders`), `CareEventKind` (`started`, `status`, `urgent`, `owners`,
-`visibility`, `people`, `prayer`, `linked`, `unlinked`, `reopened`, `closed`, `entry_moved`).
+New files in `data/care/models/`: `care_case.py` (the enums and `CareCase`), one file per child table;
+all exported from `models/__init__.py` (already imported by `data/models.py`). Migration `down_revision` is
+`9c4f1e7a3b60`, hand-written (`alembic heads` fails on an old migration), then `alembic check`.
+
+**Enums** (VARCHAR + CHECK like the care log's): `CareStatus` (`open`, `monitoring`, `closed`),
+`CareVisibility` (`private`, `peoplesLeaders`, `allLeaders`: see *Part 2 decisions* 11),
+`CareEventKind` (`started`, `status`, `urgent`, `owners`, `visibility`, `people`, `prayer`, `linked`,
+`unlinked`, `reopened`, `closed`, `entryMoved`), `CareLinkKind` = `CareLogSourceKind`.
 
 **`care_cases`:** `title` (≤ 120), `description` (≤ 4000), `others` (≤ 200, null), `status`,
 `urgent` (bool), `visibility`, `next_check_in_on` (date, null; CHECK null exactly when closed),
 `prayer_summary` (≤ 280, null), `prayer_summary_by_member_id` (null), `prayer_summary_at` (null),
 `started_by_user_id`, `started_by_member_id`, `created_at`, `last_activity_at` (never moved back,
-like conversations rule 17), `closed_at`, `closed_by_user_id`, `closing_note` (CHECK: set exactly
-when closed).
+like conversations rule 17) with `last_activity_by_user_id`, `closed_at`, `closed_by_user_id`,
+`closing_note` (CHECK: the three set exactly when closed). Title 1-120 and description 1-4000 by CHECK.
 
 **`care_case_people`** (person pair, unique), **`care_case_owners`** (`member_id`, `user_id`,
 `added_by_user_id`, `added_at`; unique `(care_case_id, member_id)`), **`care_case_events`**
@@ -916,44 +1045,56 @@ SET NULL, `created_by_user_id`, `created_at`), **`care_case_reads`** (`user_id`,
 unique), **`care_case_revisions`** (`field`, `value`, `by_user_id`, `created_at`; never returned).
 All child tables cascade from `care_cases`.
 
-**`care_log_entries`** gains `care_case_id` → `care_cases.id` (null; ON DELETE RESTRICT: cares are
-closed, never deleted), and `visibility` becomes nullable with CHECK
-`(care_case_id IS NULL) = (visibility IS NOT NULL)` (rule 9).
+**`care_log_entries`** gains `care_case_id` → `care_cases.id` (null, indexed; ON DELETE RESTRICT: cares
+are closed, never deleted), and `visibility` becomes nullable with CHECK
+`(care_case_id IS NULL) = (visibility IS NOT NULL)` (rule 9). `care_case_links` has its own
+`source_matches_kind` CHECK (the entries' without the "none" branch); a link to a deleted source keeps its
+kind and loses the ids (`source_report_id` and `source_conversation_id` are SET NULL).
 
-**Seed:** the canvas cares, so the boards and the API agree: *Support for Marisol and her daughter*
+**Seed** (`data/seed/care.py`, after the care log, no random numbers; the Part 1 rows stay as they are
+except that three entries about the story's member are moved inside her care): the canvas cares, so the
+boards and the API agree: *Support for Marisol and her daughter*
 (urgent, overdue, `private`, an elder and her group's leader as owners, prayer summary), *Lucía
-stepping back as co-leader* (due today, `peoples_leaders`, an elder and Andrea as owners, Lucía's
+stepping back as co-leader* (due today, `peoplesLeaders`, an elder and Andrea as owners, Lucía's
 Part 1 entries moved in), *Carmen's mother in the hospital* (no owner, started by a leader), *José's
 job search* (`all_leaders`, a leader owner, prayer summary), *Rojas family* (monitoring), *Teresa's
 surgery* (closed with a note).
 
 ## Stage 7: access, create, read, edit, status, owners, read marks
 
-**The access function** (rule 18), in `api/access.py` or `data/care/access.py`, with its SQL twin;
-**every** route, list, count and timeline source uses it:
+**The access function** (rule 18): `care_visible_condition(viewer)` in `data/care/queries.py` (SQL, the
+only definition) and `care_can_open` / `can_manage` in `data/care/services.py` (one id, the same
+condition); `api/care_access.py` fills the viewer's `care_all` / `care_view`. **Every** route, list, count
+and timeline source uses it (*Part 2 decisions* 1, 2):
 - `care: all` → can open, and acts as an owner (manage).
 - Otherwise needs `care: view` and one of: an owner (`care_case_owners.user_id = sub`);
-  `peoples_leaders` with a person in the caller's members / guests scope; `all_leaders`.
+  `peoplesLeaders` with a person in the caller's members / guests scope; `allLeaders`.
 - Outside it: **404**, and the care appears nowhere (rule 19).
-- **Manage** = owner or `care: all` (status, check-in, owners, visibility, edit, prayer summary).
+- **Manage** = owner or `care: all` (status, check-in, owners, visibility, edit, prayer summary), on a route
+  that needs `care: update` (403 `owner` for anyone else).
+- `care_log_visible_condition` gains the in-care branch (*Part 2 decisions* 2) in this stage, since entries
+  can't be inside a care before stage 8 but the condition must already be right; the care log's tests
+  stay green and gain the in-care cases.
 
 **Routes** (router `api/routers/care_cases.py`, `/care-cases`):
 
 | Route | Who | What |
 | --- | --- | --- |
-| `POST /care-cases` | `care: create`, linked member, people in scope | Create: title, description, people, others, visibility (**required, no default**: 422 `visibility`), owners (member ids; the caller may be one), urgent, nextCheckInOn, prayerSummary, source (optional, as for entries; an entry source is `{ "kind": "careLogEntry", "entryId" }`, which **moves** the entry in, author or `careLog: all` only). Writes a `started` event. Owners must be linked members whose users have `care: view` (stage 11 checks it; until then, linked members) |
-| `GET /care-cases/{id}` | can open | The care, its people, owners, links and the **stream** (entries inside it, not deleted, and events), newest first, plus `lastReadAt` and `canManage` / `canUpdate` / `canTake` |
+| `POST /care-cases` | `care: create`, linked member, people in scope | Create (body under *For the other repos*): title, description, people, others, visibility (**required, no default**: 422 `visibility`), owners (member ids; the caller may be one), urgent, nextCheckInOn (required), prayerSummary, source (optional; an entry source is `{ "kind": "careLogEntry", "entryId" }`, which **moves** the entry in, author or `careLog: all` only). Writes a `started` event. 201 with the detail |
+| `GET /care-cases/{id}` | can open | The care, its people, owners, links and the **stream** (entries inside it the caller sees, deleted ones as stubs, and events), newest first, plus `lastReadAt`, `unread` and `canManage` / `canUpdate` / `canTake` |
 | `PATCH /care-cases/{id}` | manage | title, description, people, others, visibility, urgent, prayerSummary. Each change writes an event (people, visibility, urgent, prayer) and a revision for text fields. Narrowing visibility so that an owner could no longer open it isn't possible (owners always can) |
-| `POST /care-cases/{id}/status` | manage | `{ status: open | monitoring }` with `nextCheckInOn` when reopening; `{ status: closed, closingNote }` (closing note required, 422 `closing_note`). Events `status` / `closed` / `reopened` |
+| `POST /care-cases/{id}/status` | manage | `{ status: open \| monitoring }` (`nextCheckInOn` required when reopening, optional between open and monitoring); `{ status: closed, closingNote }` (required, 422 `closing_note`). Events `status` / `closed` / `reopened` |
 | `POST /care-cases/{id}/take` | `care: update`, can open, no owners | The caller becomes the owner (409 `has_owner` if someone took it first) |
-| `POST /care-cases/{id}/owners` | manage | `{ memberId }` |
+| `POST /care-cases/{id}/owners` | manage | `{ memberId }` (owner checks: *Part 2 decisions* 10; 409 `already_owner`) |
 | `DELETE /care-cases/{id}/owners/{memberId}` | manage | Removing the last owner makes it *Needs an owner* again |
-| `POST /care-cases/{id}/read` | can open | `last_read_at = greatest(existing, last_activity_at)` |
+| `POST /care-cases/{id}/read` | can open | `last_read_at = greatest(existing, last_activity_at)`; 204 |
 
 **Rules to enforce:**
 - `nextCheckInOn` is required while open or monitoring, never in the past (422 `check_in`), null when
-  closed. It changes **only** through an update (stage 8) or reopening (rule 23): `PATCH` doesn't
-  take it.
+  closed. It changes **only** through an update (stage 8), reopening or a status change (rule 23): `PATCH`
+  doesn't take it. Errors by code: 409 `link`; 403 `owner`; 422 `title`, `description`, `others`,
+  `people`, `visibility`, `check_in`, `closing_note`, `prayer_summary`, `owner`, `status`, `source`;
+  409 `has_owner`, `already_owner`, `closed`, `already_linked`, `in_care`; 503 `owners_unavailable`.
 - Every write bumps `last_activity_at` (entries and events), never moves it back.
 - Commenting-style rule: every write needs a linked member (409 `link`).
 - Closed cares are readable and still take entries (rule 31), but not status changes other than
@@ -962,27 +1103,31 @@ surgery* (closed with a note).
 ## Stage 8: entries inside a care, check-ins, links, moving entries in
 
 - `POST /care-log` accepts `careCaseId` (caller must be able to open it and have `care: update`).
-  Inside a care: no `visibility` (422 if sent), people optional and must be the care's people.
+  Inside a care: no `visibility` (422 if sent), people optional and must be the care's people
+  (*Part 2 decisions* 6). `POST /care-log/audience` accepts `careCaseId` too (*Part 2 decisions* 4);
+  the report drafts refuse it (5).
 - **Check-in with the update** (rule 23): the body may carry `nextCheckInOn`, accepted only from a
-  manager (403 `owner` otherwise); it sets the care's date and the response says so. Without it, the
-  date doesn't move.
+  manager (403 `owner` otherwise); it sets the care's date and the response says so
+  (`CareLogCreatedSchema`: `nextCheckInOn`, `checkInMoved`). Without it, the date doesn't move. The
+  entry also bumps the care's `last_activity_at` (and so *Unread* for the others).
 - **Suggested check-in:** urgent 3 days, open 14, monitoring 30 (constants in v1). Return them in
   `GET /care-cases/{id}` as `checkInSuggestionDays: { urgent, open, monitoring }`, so staff-app
   pre-fills the date without its own copy of the numbers.
-- **Links** (rules 35–36): `POST /care-cases/{id}/links` `{ source }` links a report row, item or
-  thread (the caller must see it); `{ kind: "careLogEntry", entryId }` moves an entry in (author or
-  `careLog: all`; its `visibility` becomes null, event `entry_moved`). `DELETE
-  /care-cases/{id}/links/{linkId}` (manage). A deleted source leaves the link with null ids and an
-  `unlinked` event written by the delete path (report delete, conversation delete) in the same
-  transaction.
-- **Moving changes who sees the entry:** return `visibilityBefore` / `visibilityAfter` labels from a
-  `GET /care-cases/{id}/move-preview?entryId=` so staff-app can show the warning (rule 34) without
-  copying the rule.
+- **Links** (rules 35–36): `POST /care-cases/{id}/links` `{ source }` links a report row, section or
+  thread (the caller must see it, 404 otherwise; the care is open or monitoring, 409 `closed`; `care:
+  update`, the caller opens the care; 409 `already_linked`); `{ kind: "careLogEntry", entryId }` moves an
+  entry in (*Part 2 decisions* 7). `DELETE /care-cases/{id}/links/{linkId}` (manage; event `unlinked`,
+  reason `removed`). A deleted report leaves the link with null ids and an `unlinked` event written by
+  `delete_report`'s hook in the same transaction (*Part 2 decisions* 9; no conversation delete path exists).
+  Both write routes return the detail.
+- **Moving changes who sees the entry:** `GET /care-cases/move-preview?entryId=&careCaseId=|visibility=`
+  (*Part 2 decisions* 7) so staff-app can show the warning (rule 34) without copying the rule; the labels
+  account for the participants.
 
 ## Stage 9: care lists, counts, prayer summaries
 
-`GET /care-cases?tab=attention|open|unread|closed&mine=&urgent=&groupId=&page=` (`care: view`), only
-cares the caller can open:
+`GET /care-cases?tab=attention|open|unread|closed&mine=&urgent=&groupId=&page=&pageSize=` (`care: view`),
+only cares the caller can open (`tab=prayer` is not here: *Part 2 decisions* 8, 18):
 - **attention** (rule 39): cares with no owner; the caller's own cares that are overdue, due today
   or urgent; with `care: all`, everyone's overdue, due and urgent cares. Order: urgent first, then
   overdue, due, later; ownerless ahead on the same rank; then `last_activity_at` desc.
@@ -1000,33 +1145,35 @@ leader's badge never counts other people's cares.
 
 `GET /care-cases/prayer-summaries` (`care: view`): every care with a prayer summary, **whatever the
 caller can open** (rule 32): `{ text, sharedBy, sharedAt, careCase: { id, title } | null }`, the
-`careCase` only when the caller can open it. Open and monitoring cares only; newest first.
+`careCase` only when the caller can open it (no id, title or people otherwise). Open and monitoring cares
+only; newest shared first. `counts.prayer` is their number.
 
 ## Stage 10: `care` timeline source and linked-care lookups
 
 - **Timeline** (rule 38): a source of kind `care` with *Care started* (on `created_at`'s church date)
   and *Care closed* entries for each care about the person that the caller can open, carrying
-  `{ id, title, status, visibility, owners }`. They get their own `counts.care`; staff-app's *Care*
-  chip adds `counts.careLog` and `counts.care`.
-- Care log entries inside a care carry `careCase: { id, title }` in `CareLogEntrySchema` (the caller
-  can always open it, since the entry's visibility is the care's).
+  `{ id, title, status, visibility, owners }` (*Part 2 decisions* 19). They get their own
+  `counts.care`; staff-app's *Care* chip adds `counts.careLog` and `counts.care`.
+- Care log entries inside a care carry `careCase: { id, title, status }` in `CareLogEntrySchema` **only
+  when the caller can open the care**, null otherwise (a participant who can't open it sees the entry
+  alone): *Part 2 decisions* 3.
 - **Linked-care lookups** (rule 37): `GET /care-cases/linked?reportIds=1,2,3` returns, per report,
   the links to cares the caller can open: `[{ reportId, anchor: { type: attendance, memberId |
   guestId } | { type: section, section } | { type: conversation, conversationId }, careCase: { id, title
-  } }]`. Used by Report detail, the conversation panel and Prayer & follow-up. Nothing for cares the
-  caller can't open.
+  } }]` (*Part 2 decisions* 20). Used by Report detail, the conversation panel and Prayer & follow-up.
+  Nothing for cares the caller can't open.
 
 ## Stage 11: owner options
 
 `GET /care-cases/owner-options?q=` (`care: view`): linked members whose users have `care: view`,
 for the owner picker (rule 27):
-- Calls auth-server `GET /internal/users/with-permission?permission=care:view` (shared internal
-  token, the client Part 2 of report conversations added), joins `members.user_id`, filters by `q`,
-  at most 10.
-- Cache the auth-server answer briefly (a minute) per process; on failure return 503 with a code so
-  staff-app can say the list couldn't load.
+- Calls auth-server `GET /internal/users/with-permission?permission=care:view` through
+  `users_with_permissions` in `notifications/auth_server.py` (the client report conversations Part 2 added),
+  joins `members.user_id`, active members only, filters by `q`, at most 10 (*Part 2 decisions* 10).
+- Cache the auth-server answer briefly (a minute) per process; on failure return 503 `owners_unavailable`
+  so staff-app can say the list couldn't load.
 - Use the same check when adding an owner (stage 7) and when creating with owners: 422 `owner` for a
-  member whose user lacks `care: view`.
+  member whose user lacks `care: view`; 503 when it can't be asked.
 - For `private` and `peoples_leaders` cares, adding an owner is what gives them access; the response
   of `POST …/owners` says so (`grantsAccess: true`).
 
@@ -1119,4 +1266,139 @@ for the owner picker (rule 27):
     `CareLogEntrySchema[]` of the entries that came from the report's rows or sections, as far as the
     caller sees them, by date and time; 404 for a draft or a report outside the caller's reach.
   - Run migration `9c4f1e7a3b60` before the API starts. No auth-server change, no new permission.
+- **Part 2 (care), for staff-app** (types hand-written there; written before the build, corrected in stage 12
+  if the build differs). Needs `care` in the JWT `perms` (`all`, `view`, `create`, `update`): sign in again.
+  Run the Part 2 migration before the API starts. Permissions per route are in `docs/ARCHITECTURE.md`.
+  - **Enums.** `status`: `"open" | "monitoring" | "closed"`. `visibility` (a care):
+    `"private" | "peoplesLeaders" | "allLeaders"`. `checkIn`: `"overdue" | "due" | "later" | "none"` (none
+    when closed). An entry's `visibility` (`CareLogEntrySchema`) is now `"leaders" | "private" | null`.
+  - **Shared bits.** `Person` = the entry's person: `{ memberId: number | null, guestId: number | null,
+    name: string, viewable: boolean }`. `Who` = `{ memberId: number, name: string }`. `CareRef` = `{ id:
+    number, title: string, status: "open" | "monitoring" | "closed" }`.
+  - **Changed: `CareLogEntrySchema`** gains `careCase: CareRef | null` (the care, only when the caller can open
+    it) and `visibility` may be null. Everything else as before.
+  - **Changed: `POST /care-log`** body gains `careCaseId?: number` and `nextCheckInOn?: "YYYY-MM-DD"`;
+    `visibility` is optional (default `leaders`; **sending it with `careCaseId` is 422 `visibility`**); with a
+    care `people` may be `[]` and must be among the care's. 201 body is `CareLogCreatedSchema` = the entry
+    (`CareLogEntrySchema`) plus `nextCheckInOn: "YYYY-MM-DD" | null` (the care's date after the write; null
+    outside a care or when closed) and `checkInMoved: boolean`. Errors added: 404 care not openable, 403
+    `care_update` (no `care: update`), 403 `owner` (`nextCheckInOn` from a non-manager), 422 `check_in`
+    (past, or the care is closed), 422 `people` (not the care's), 422 `visibility`. `PATCH /care-log/{id}`
+    with `visibility` on an entry inside a care is 422 `visibility`.
+  - **Changed: `POST /care-log/audience`** body gains `careCaseId?: number`; response unchanged (`{ gains:
+    [{ memberId, name }] | null }`), computed against the care's audience when given (`participants` still
+    1 to 10; `people` may be `[]`; `visibility` is ignored). 404 when the care isn't openable.
+  - **Changed: the report drafts' body** accepts nothing new: `careCaseId` there is 422 `care_case`.
+  - **Changed: the person timeline** (`GET /members|guests/{id}/timeline`) gains an entry kind and a count:
+    `{ "kind": "care", "date": "2026-11-02", "event": "started" | "closed", "care": { "id": 3, "title":
+    "…", "status": "open", "visibility": "peoplesLeaders", "owners": [{ "memberId": 12, "name": "Ana
+    Pérez" }] } }`; `counts.care: number` (care entries listed; the Care chip adds `counts.careLog` and
+    `counts.care`). *Care started* is on the church date of the care's start, *Care closed* of its closing
+    (a closed care lists both). Link to `/care/{care.id}`.
+  - **Care detail** (`GET /care-cases/{id}`, and what every write below returns) = `CareCaseDetailSchema`:
+    ```jsonc
+    { "id": 3, "title": "…", "description": "…", "others": null,
+      "status": "open", "urgent": true, "visibility": "private",
+      "nextCheckInOn": "2026-11-20" /* null when closed */, "checkIn": "overdue",
+      "people": [Person], "owners": [{ "memberId": 12, "name": "Ana Pérez", "addedAt": "…" }],
+      "needsOwner": false,
+      "prayerSummary": { "text": "…", "sharedBy": Who | null, "sharedAt": "…" } | null,
+      "startedBy": Who, "createdAt": "…", "lastActivityAt": "…",
+      "closedAt": null, "closingNote": null,
+      "links": [{ "id": 8, "kind": "attendance" | "section" | "conversation",
+                  "source": { "kind": "section", "reportId": 120 | null, "meetingDate": "2026-09-24" | null,
+                              "smallGroup": { "id": 4, "name": "…" } | null, "visible": true,
+                              "section": "followUp" | null, "gone": false },
+                  "memberId": 41 | null, "guestId": null, "conversationId": 88 | null,
+                  "createdAt": "…" }],
+      "stream": [ /* newest first */
+        { "type": "entry", "at": "…", "entry": CareLogEntrySchema },
+        { "type": "entryDeleted", "at": "…", "entryId": 31, "occurredOn": "2026-10-02" },
+        { "type": "event", "id": 55, "at": "…", "kind": "status", "data": { … },
+          "by": Who | { "memberId": null, "name": null } /* never null itself */ } ],
+      "unread": false, "lastReadAt": "…" | null,
+      "canOpen": true, "canManage": true, "canUpdate": true, "canTake": false,
+      "checkInSuggestionDays": { "urgent": 3, "open": 14, "monitoring": 30 } }
+    ```
+    A link's `source.visible` is false (and ids null) when the caller can't open the source ("A report note
+    you don't have access to"), `gone` is true after the report was deleted. `memberId` / `guestId` are the
+    attendance row, `conversationId` the thread, only when visible. `canManage` = owner or `care: all` with
+    `care: update`; `canUpdate` = `care: update`, a linked member (adds entries, links, moves);
+    `canTake` = `care: update`, a linked member, no owners, not closed. `canOpen` is true except in the
+    response to a write that took the caller's own access away (then the next GET is 404).
+  - **Event `data`** (always an object; names are snapshots):
+    `started` `{ "linkId": number | null, "entryId": number | null }` (what it was started from; resolve
+    `linkId` in `links`; `entryId` opens `/care-log/{id}` if it is visible);
+    `status` `{ "from": "open", "to": "monitoring", "nextCheckInOn": "2026-12-20" }`;
+    `reopened` `{ "from": "closed", "to": "open", "nextCheckInOn": "…" }`;
+    `closed` `{ "note": "…" }`;
+    `urgent` `{ "urgent": true }`;
+    `owners` `{ "action": "added" | "removed" | "took", "memberId": 12, "name": "Ana Pérez" }`;
+    `visibility` `{ "from": "private", "to": "peoplesLeaders" }`;
+    `people` `{ "added": [{ "memberId": 41 | null, "guestId": null, "name": "…" }], "removed": [same] }`;
+    `prayer` `{ "action": "shared" | "changed" | "cleared" }`;
+    `linked` `{ "linkId": 8 }`;
+    `unlinked` `{ "linkId": 8, "reason": "removed" | "reportDeleted" }` (the link may be gone from `links`);
+    `entryMoved` `{ "entryId": 31, "visibilityBefore": "leaders" | "private" | null }`.
+  - **`POST /care-cases`** (`care: create`) 201 → detail. Body:
+    `{ "title": "…" /* 1-120 */, "description": "…" /* 1-4000 */, "people": [{ "memberId": 41 } | { "guestId":
+    4 }] /* 1-20 */, "others"?: "…" /* ≤ 200 */, "visibility": "private" | "peoplesLeaders" | "allLeaders"
+    /* required, no default */, "owners"?: [memberId] /* ≤ 10 */, "urgent"?: false, "nextCheckInOn":
+    "YYYY-MM-DD" /* required, not past */, "prayerSummary"?: "…" /* ≤ 280 */, "source"?: Source }` with
+    `Source` = `{ "kind": "attendance", "reportId", "memberId" | "guestId" } | { "kind": "section", "reportId",
+    "section" } | { "kind": "conversation", "conversationId" } | { "kind": "careLogEntry", "entryId" }`
+    (the first three as the care log's, a hidden source is 404; the last moves the entry in: 404 if not
+    visible, 403 `author` unless its author or `careLog: all`, 409 `in_care`, 422 `people` when its people
+    aren't all among the care's).
+  - **`PATCH /care-cases/{id}`** (manage; 200 → detail): any of `title`, `description`, `others`, `people`
+    (the whole new list, 1-20; only added people are checked against the scope), `visibility`, `urgent`,
+    `prayerSummary` (`null` or `""` clears it). No `nextCheckInOn`, no status.
+  - **`POST /care-cases/{id}/status`** (manage → detail): `{ "status": "open" | "monitoring",
+    "nextCheckInOn"?: "YYYY-MM-DD" }` (required when the care is closed, 422 `check_in`; optional
+    otherwise) or `{ "status": "closed", "closingNote": "…" }` (1-4000, 422 `closing_note`). Same status as
+    now is 409 `closed` when closed again, else 422 `status`.
+  - **`POST /care-cases/{id}/take`** (→ detail; 409 `has_owner`, 403 `care_update`, 409 `closed`),
+    **`POST /care-cases/{id}/owners`** `{ "memberId" }` (201 → detail plus `"grantsAccess": boolean`, true for
+    `private` and `peoplesLeaders`; 422 `owner`, 409 `already_owner`, 503 `owners_unavailable`),
+    **`DELETE /care-cases/{id}/owners/{memberId}`** (→ detail; 404 when not an owner),
+    **`POST /care-cases/{id}/read`** (204),
+    **`POST /care-cases/{id}/links`** `{ "source": Source }` (201 → detail; 409 `closed`, `already_linked`,
+    `in_care`; 404 / 403 / 422 as for creating),
+    **`DELETE /care-cases/{id}/links/{linkId}`** (manage → detail).
+  - **`GET /care-cases?tab=attention|open|unread|closed&mine=&urgent=&groupId=&page=&pageSize=`** (`care:
+    view`; `tab` required, 422 `tab` for anything else, `prayer` included) → `{ "items": [CareCaseRowSchema],
+    "total": 12, "page": 1, "pageSize": 25 }` with
+    ```jsonc
+    { "id": 3, "title": "…", "status": "open", "urgent": true, "visibility": "private",
+      "people": [{ "memberId": 41, "guestId": null, "name": "…" }],
+      "groups": [{ "id": 4, "name": "…" }],            // the people's open groups, deduplicated
+      "owners": [Who], "needsOwner": false,
+      "nextCheckInOn": "2026-11-20" | null, "checkIn": "overdue",
+      "lastUpdate": { "at": "…", "by": Who | null, "text": "…" /* ≤ 140 */ | null,
+                      "eventKind": null | "status" | … } | null,
+      "unread": false, "lastActivityAt": "…" }
+    ```
+    `groupId` outside the caller's reach is 404. *Mine* = the caller is an owner.
+  - **`GET /care-cases/counts`** → `{ "attention": 4, "open": 9, "unread": 2, "prayer": 3, "closed": 5,
+    "badge": 2 }`.
+  - **`GET /care-cases/prayer-summaries`** → `[{ "text": "…", "sharedBy": Who | null, "sharedAt": "…",
+    "careCase": { "id": 3, "title": "…" } | null }]` (open and monitoring cares, newest shared first; the
+    care only when the caller can open it).
+  - **`GET /care-cases/owner-options?q=`** (≤ 10, `q` optional) → `[{ "memberId": 12, "name": "Ana Pérez" }]`;
+    503 `owners_unavailable`.
+  - **`GET /care-cases/linked?reportIds=1,2,3`** → `[{ "reportId": 120, "anchor": { "type": "attendance",
+    "memberId": 41 | "guestId": 4 } | { "type": "section", "section": "followUp" } | { "type":
+    "conversation", "conversationId": 88 }, "careCase": CareRef }]`; 422 `report_ids` when malformed or
+    over 100.
+  - **`GET /care-cases/move-preview?entryId=&careCaseId=` or `&visibility=`** → `{ "entryId": 31, "before":
+    "leaders" | "private", "after": "private" | "peoplesLeaders" | "allLeaders", "change": "narrows" |
+    "widens" | "same", "participants": [Who], "authorKeepsAccess": true }`; 404 when the entry isn't
+    visible, 409 `in_care`. The participants keep the entry whatever `change` says.
+  - **Errors by code** (`{ detail, code }`; plain 404 for anything outside the audience): 409 `link`,
+    `has_owner`, `already_owner`, `closed`, `already_linked`, `in_care`; 403 `owner`, `care_update`,
+    `author`; 422 `title`, `description`, `others`, `people`, `visibility`, `check_in`, `closing_note`,
+    `prayer_summary`, `owner`, `status`, `source`, `tab`, `report_ids`, `care_case`; 503 `owners_unavailable`.
+    The spec's "phrase from `detail`" matching is not needed: use `code`.
+  - **Renamed / differs from the spec's sketch:** no `?tab=prayer` (use `prayer-summaries`); `groupId`, not
+    `group`; the move preview is `GET /care-cases/move-preview`, not under `{id}`.
 - Not in this handoff: email (rule 41, a later Part 3 on the report conversations outbox).
