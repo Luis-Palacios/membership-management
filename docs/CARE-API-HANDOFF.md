@@ -81,6 +81,12 @@ Keep the existing conventions:
 | 1c.3 Docs (Part 1c) | ✅ | `ae2e23c` |
 | Review fixes (Part 1c): DB tests roll back what routes commit; PATCH 404 on a deleted entry; 409 only for the unique index; docs | ✅ | `fff55ee` and the commit "Address the Part 1c review notes" |
 | PR review fixes (#83): fresh participants under the lock; no note write on a deleted entry; notes only for done entries | ✅ | the commit "Address the #83 review notes" |
+| **Part 1d, branch `feature/care-log-from-report`** (planned messages, care from the report editor; spec rules 6, 48, 64–72) | | |
+| 0. Handoff (this section) | ✅ | the commit "Add the Part 1d handoff (care from the report editor)" |
+| 1d.1 Migration, models, seed (planned messages, `report_care_drafts`) | ⬜ | |
+| 1d.2 Queued entries and the submit | ⬜ | |
+| 1d.3 A report's entries | ⬜ | |
+| 1d.4 Docs (Part 1d) | ⬜ | |
 | **Part 2, branch `feature/care`** | | |
 | 6. Migration, models, seed (care) | ⬜ | |
 | 7. Access, create, read, edit, status, owners, read marks | ⬜ | |
@@ -709,6 +715,129 @@ repos* below, and the progress rows.
 
 ---
 
+# Part 1d: planned messages, and care from the report editor (branch `feature/care-log-from-report`)
+
+Spec: `../docs/specs/care.md` rules 6, 48 and 64–72 (auth-server: nothing; boards on the canvas's
+**Care** page, row *Part 1d*, are staff-app's). One migration, no new permission. Stage numbers start
+with `1d.`.
+
+What changes:
+- A `message` can be `planned` (rule 64), like a call.
+- While a report is a **draft**, a leader can **queue** a care log entry from an attendance row (rules
+  65–66). A queued entry isn't a care log entry yet: it lives in its own table, only its writer sees it,
+  and **submitting the report creates every queued entry in the same transaction** (rules 67–68).
+- A submitted report lists the entries that came from it (rule 70).
+
+## Stage 1d.1: migration, models, seed
+
+- **Planned messages.** `PLANNABLE_KINDS` gains `CareLogKind.MESSAGE`. The CHECK `plan_kinds` on
+  `care_log_entries` becomes `kind IN ('call', 'message', 'meeting', 'visit') OR status = 'done'`
+  (hand-written: drop and re-create the constraint; `downgrade` puts the old one back, and fails loudly
+  if a planned or cancelled message exists rather than deleting it).
+- **New table** `report_care_drafts`:
+
+  | Column | Type |
+  | --- | --- |
+  | `id` | identity |
+  | `report_id` | FK `small_group_reports` ON DELETE CASCADE, indexed |
+  | `author_user_id` | string, no FK |
+  | `author_member_id` | FK `members`, indexed |
+  | `member_id` / `guest_id` | the **row** it was queued from: a `PersonKey` pair, exactly one (CHECK), FKs to `members` / `guests` |
+  | `payload` | jsonb: the entry's fields as `POST /care-log` takes them, without `source` (camelCase, exactly what the request carried after validation) |
+  | `author_perms` | jsonb: the writer's JWT `perms` when they last saved it (see *Submit*) |
+  | `created_at`, `updated_at` | timestamptz, default now |
+
+  Index (`report_id`, `author_user_id`). Model `ReportCareDraft` in `data/care/models/`, exported from
+  `models/__init__.py`; no relationship on `SmallGroupReport` (read with a query).
+- **Seed:** the seeded draft report (`data/seed/report_drafts.py`) gets two queued entries by its
+  leader: a planned call on the row of its member who missed meetings, and a planned **message** on a
+  newer member's row. The care log seed gains one planned message (a real entry, ahead of today), so
+  the timeline and the calendar show a "Planned message". No random numbers.
+
+## Stage 1d.2: queued entries and the submit
+
+Routes (in a new `api/routers/report_care_drafts.py` or next to the report routes; all need
+`careLog: create`, a linked member (409 `link`) and a report the caller may see as a draft
+(`can_see_draft`, else plain 404, as reading the draft is)):
+
+| Route | What |
+| --- | --- |
+| `GET /small-group-reports/{reportId}/care-drafts` | the **caller's own** queued entries for that report, oldest first: `ReportCareDraftSchema[]` |
+| `POST /small-group-reports/{reportId}/care-drafts` | body: `POST /care-log`'s body without `source`, plus `row: { memberId } \| { guestId }` → 201 with the draft |
+| `PATCH /small-group-reports/{reportId}/care-drafts/{draftId}` | the same body without `row` (replaces the fields) → 200 with the draft |
+| `DELETE /small-group-reports/{reportId}/care-drafts/{draftId}` | 204 |
+
+- **Only the writer** sees, edits or deletes a queued entry: anyone else's `draftId` is a plain 404
+  (rule 66: a co-leader on the same draft learns nothing about it, not even a count).
+- A submitted report refuses every write with 409 `submitted` (staff-app then logs through `POST
+  /care-log`, as today).
+- POST and PATCH validate **exactly as `POST /care-log` does** (`validate_fields` with `church_today()`,
+  `check_people` with the caller's `CareLogViewer`, `check_participants`), with the same 422 codes. On top:
+  `row` must be a person on the draft's attendance list (422 `row`); at most 20 queued entries per writer
+  per report (422 `too_many`). Every save stores the caller's current `perms` in `author_perms`.
+- A done entry's date isn't defaulted here: staff-app sends the meeting date (rule 65). The API only
+  checks it isn't after today, as always.
+- `ReportCareDraftSchema`:
+
+  ```jsonc
+  { "id": 7, "row": { "memberId": 31 },            // or { "guestId": 4 }
+    "kind": "call", "status": "planned", "meetingMode": null,
+    "occurredOn": "2026-10-19", "occurredAtTime": "18:30",
+    "text": "…", "heardFrom": null, "others": null, "visibility": "leaders",
+    "people": [ /* CarePersonSchema, as on an entry */ ],
+    "participants": [ { "memberId": 12, "name": "Ana Pérez" } ],
+    "createdAt": "…", "updatedAt": "…" }
+  ```
+
+**Submit** (`submit_report` and `POST /small-group-reports/{id}/submit`), rule 68:
+
+- The entries are created by **whoever queued them**, but the request carries only the submitter's JWT.
+  So the router, before calling the service, builds one `CareLogViewer` per writer of the report's queued
+  entries from `author_perms` (an `AuthClaims` with `sub = author_user_id` and those `perms`) and their
+  member, with the same scope helpers `care_context` uses (`api/access.py`), and passes them to
+  `submit_report` as `{author_user_id: viewer}`. Scopes come from today's group memberships, so "the person
+  left the writer's scope" is caught; the permissions are the ones of the writer's last save. Record in
+  *Decisions and deviations* if you find a cheaper or stricter way (asking auth-server for current
+  permissions is possible but must happen **before** the transaction, never inside it).
+- In `submit_report`, after the existing checks and before the status changes: lock the report's queued
+  rows (`FOR UPDATE`), and for each one: the writer's member must still be linked to `author_user_id`;
+  re-run `validate_fields` (today = `church_today()`), `check_people` with the writer's viewer and
+  `check_participants`; build the `CareLogEntry` **without committing** (split `create_entry` into a
+  builder that `create_entry` and this both use), author = the writer, source = `attendance` with this
+  `report_id` and the row's person, applied directly (not through `resolve_source`: a person taken off the
+  roster after queuing is still a valid source, rule 68). Then delete the queued rows. One commit, the
+  existing one.
+- **Any** queued entry failing → nothing is submitted: 422 `{ "code": "care_draft", "detail": …,
+  "draftId": 7, "writer": { "memberId", "name" }, "person": { PersonKey, "name" }, "reason": "<the inner
+  code, e.g. people>" }`. Only the first failure is reported.
+- The response (`ReportDetailSchema`) gains, **on this route only**, `careEntriesCreated: number`, the
+  number of entries created whose author is the caller (rule 69's toast). Use a subclass of the schema so
+  the other report routes don't carry it.
+- Deleting a draft report deletes its queue (the FK cascade). Editing the draft (`PATCH`) never touches
+  it.
+
+**Tests:** `tests/test_report_care_drafts.py` on the scratch database (as 1b/1c): queue / edit / delete as
+the writer, 404 for a co-leader, 409 `submitted`, 422 `row`, submit creating entries by two writers in one
+transaction, submit failing on one bad entry and leaving the report a draft with its queue intact, the
+cascade.
+
+## Stage 1d.3: a report's entries
+
+`GET /small-group-reports/{reportId}/care-log` (`careLog: view`): rule 70's section. The report must be
+**submitted** and readable by the caller (the existing report read access; else 404). Returns
+`CareLogEntrySchema[]` for entries with `source_report_id = reportId` and `source_kind IN ('attendance',
+'section')`, not deleted, not cancelled, through `care_log_visible_condition(viewer)` (nothing else hints
+at the others), ordered by `occurred_on`, `occurred_at_time` (all-day first), `id`. No paging (a report
+has few). The `source` on each is the usual one.
+
+## Stage 1d.4: docs
+
+`docs/ARCHITECTURE.md` (route table: the four care-draft routes and the report's care log; *Care log* and
+*Report status and drafts* bullets: queued entries and the submit step), `CLAUDE.md` (*Care log* bullet),
+*For the other repos* below, and the progress rows.
+
+---
+
 # Part 2: care (branch `feature/care`)
 
 ## Stage 6: migration, models, seed
@@ -898,4 +1027,15 @@ for the owner picker (rule 27):
   - A participant removed from *With* keeps their note on the entry but no longer sees the entry.
   - Seed: the elder's seeded done call now has the group leader as participant and two notes.
   - No auth-server change. The migration `5b8e2d7a1c94` must run before the API starts.
+- **Part 1d (planned messages, care from the report editor), for staff-app** (types hand-written there;
+  the contract is the one in *Part 1d* above, final once 1d.4 is ticked):
+  - `kind: "message"` is accepted with `status: "planned"` everywhere a plan is (create, edit, complete,
+    cancel, *Coming up*, the calendar).
+  - Queued entries: `GET|POST /small-group-reports/{reportId}/care-drafts`,
+    `PATCH|DELETE /small-group-reports/{reportId}/care-drafts/{draftId}`, `ReportCareDraftSchema`; errors
+    409 `link`, 409 `submitted`, 422 `row`, 422 `too_many`, and `POST /care-log`'s 422 codes; 404 for a
+    draft that isn't the caller's.
+  - Submit: 422 `care_draft` (with `draftId`, `writer`, `person`, `reason`); the 200 body gains
+    `careEntriesCreated`.
+  - `GET /small-group-reports/{reportId}/care-log` → `CareLogEntrySchema[]`.
 - Not in this handoff: email (rule 41, a later Part 3 on the report conversations outbox).
