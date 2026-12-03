@@ -3,7 +3,7 @@ from dataclasses import replace
 from datetime import date, datetime, time
 from typing import TypedDict
 
-from sqlalchemy import Row, Select, func, select
+from sqlalchemy import Row, Select, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
@@ -14,7 +14,9 @@ from membership_management.data.care.access_rules import (
 )
 from membership_management.data.care.models import (
     PLANNABLE_KINDS,
+    CareCase,
     CareCaseLink,
+    CareCasePerson,
     CareLogEntry,
     CareLogEntryNote,
     CareLogEntryNoteRevision,
@@ -28,6 +30,7 @@ from membership_management.data.care.models import (
     MeetingMode,
 )
 from membership_management.data.care.queries import (
+    care_can_open_query,
     care_log_entry_visible_query,
     care_log_range_query,
     care_log_report_query,
@@ -141,6 +144,30 @@ class CareLogChanges(TypedDict, total=False):
     participants: list[int]
 
 
+def care_person_keys(session: Session, care_id: int) -> set[PersonKey]:
+    """The people a care is about."""
+    rows = session.execute(
+        select(CareCasePerson.member_id, CareCasePerson.guest_id).where(
+            CareCasePerson.care_case_id == care_id
+        )
+    )
+    return {person_key(member_id, guest_id) for member_id, guest_id in rows}
+
+
+def bump_care_activity(session: Session, care_id: int | None, user_id: str | None, now: datetime) -> None:
+    """Rule 28: an entry created, completed or cancelled inside a care is an update of the care (never moved
+    back). Nothing for an entry outside any care."""
+    if care_id is None or user_id is None:
+        return
+    session.execute(
+        update(CareCase)
+        .where(CareCase.id == care_id)
+        .values(
+            last_activity_at=func.greatest(CareCase.last_activity_at, now), last_activity_by_user_id=user_id
+        )
+    )
+
+
 def _clean(value: str | None) -> str | None:
     """Trimmed, and None when nothing is left."""
     if value is None:
@@ -205,6 +232,54 @@ def participant_users(session: Session, member_ids: Sequence[int]) -> dict[int, 
     return members
 
 
+def participant_viewer(session: Session, perms: Perms, user_id: str, member_id: int) -> CareLogViewer:
+    """Another member as a viewer, from their own permissions and the groups they lead today."""
+    led = get_led_small_group_ids(session, member_id)
+    group_scope = small_group_scope_for(perms, led, member_id)
+    return CareLogViewer(
+        user_id=user_id,
+        sees_all=holds(perms, "careLog", "all"),
+        can_view=True,
+        members_full=holds(perms, "members", "all"),
+        member_group_ids=(
+            frozenset() if group_scope is None else None if group_scope.full else group_scope.group_ids
+        ),
+        guests_full=holds(perms, "guests", "all"),
+        guest_group_ids=get_led_open_guest_group_ids(session, member_id),
+        member_id=member_id,
+        care_all=holds(perms, "care", "all"),
+        care_view=holds(perms, "care", "view"),
+    )
+
+
+def participants_gaining_in_care(
+    session: Session,
+    *,
+    care_id: int,
+    participants: Sequence[int],
+    user_ids: Mapping[int, str | None],
+    people: Sequence[PersonKey],
+    perms_by_user: Mapping[str, Perms] | None,
+    caller_member_id: int | None,
+) -> list[int] | None:
+    """Rules 3 and 9 for an entry inside a care: a participant gains it when they couldn't open the care
+    themselves (rule 18, with their own permissions). Never the caller, one of the entry's people, nor a
+    member with no user or one auth-server doesn't know. None when the permissions couldn't be had."""
+    if perms_by_user is None:
+        return None
+    member_ids = {i for kind, i in people if kind == "member"}
+    gains: list[int] = []
+    for member_id in dict.fromkeys(participants):
+        user_id = user_ids.get(member_id)
+        perms = perms_by_user.get(user_id) if user_id is not None else None
+        if perms is None or user_id is None or member_id == caller_member_id or member_id in member_ids:
+            continue
+        viewer = participant_viewer(session, perms, user_id, member_id)
+        if session.scalar(care_can_open_query(viewer, care_id)) is None:
+            gains.append(member_id)
+    return gains
+
+
 def participants_gaining(
     session: Session,
     *,
@@ -234,24 +309,7 @@ def participants_gaining(
             continue
         in_scope = False
         if participant_needs_scope(perms, visibility, is_one_of_the_people=member_id in member_ids):
-            led = get_led_small_group_ids(session, member_id)
-            group_scope = small_group_scope_for(perms, led, member_id)
-            viewer = CareLogViewer(
-                user_id=user_id or "",
-                sees_all=False,
-                can_view=True,
-                members_full=holds(perms, "members", "all"),
-                member_group_ids=(
-                    frozenset()
-                    if group_scope is None
-                    else None
-                    if group_scope.full
-                    else group_scope.group_ids
-                ),
-                guests_full=holds(perms, "guests", "all"),
-                guest_group_ids=get_led_open_guest_group_ids(session, member_id),
-                member_id=member_id,
-            )
+            viewer = participant_viewer(session, perms, user_id or "", member_id)
             in_scope = bool(
                 (
                     member_ids
@@ -300,7 +358,12 @@ def search_people(session: Session, viewer: CareLogViewer, text: str) -> list[Ca
 
 
 def validate_fields(
-    fields: CareLogFields, *, today: date, previous: CareLogEntry | None, allow_past_plan: bool = False
+    fields: CareLogFields,
+    *,
+    today: date,
+    previous: CareLogEntry | None,
+    allow_past_plan: bool = False,
+    in_care: bool = False,
 ) -> CareLogFields:
     """Rules 1 to 6 for an entry about to be written: returns the fields cleaned (trimmed, people and
     participants without repeats) or raises `CareLogInvalidError`. `previous` is the entry being edited:
@@ -352,7 +415,7 @@ def validate_fields(
     if fields.kind != CareLogKind.MEETING and fields.meeting_mode is not None:
         raise CareLogInvalidError("meeting_mode", "Only a meeting has a mode.")
 
-    if not people:
+    if not people and not in_care:
         raise CareLogInvalidError("people", "Pick at least one person.")
     if len(people) > MAX_PEOPLE:
         raise CareLogInvalidError("people", f"An entry can be about at most {MAX_PEOPLE} people.")
@@ -605,11 +668,19 @@ def update_entry(
     row is locked first and the rules run against what it holds then, so an edit can't overwrite the
     outcome of a concurrent complete or write a revision of the wrong text."""
     _lock_entry(session, entry)
+    in_care = entry.care_case_id is not None
+    if in_care and "visibility" in changes:
+        raise CareLogInvalidError("visibility", "An entry inside a care follows the care's audience.")
     current = fields_of(entry)
     merged = replace(current, **changes)
-    merged = validate_fields(merged, today=today, previous=entry)
+    merged = validate_fields(merged, today=today, previous=entry, in_care=in_care)
     added = [p for p in merged.people if p not in current.people]
-    check_people(session, viewer, added)
+    if entry.care_case_id is not None:
+        # The care's audience decides, not the person's scope: only the care's own people can be named.
+        if any(p not in care_person_keys(session, entry.care_case_id) for p in added):
+            raise CareLogInvalidError("people", "Add them to the care first.")
+    else:
+        check_people(session, viewer, added)
     check_participants(session, [m for m in merged.participants if m not in current.participants])
     if merged == current:
         return entry
@@ -678,7 +749,13 @@ def _lock_planned(session: Session, entry: CareLogEntry) -> None:
 
 
 def complete_entry(
-    session: Session, entry: CareLogEntry, *, text: str | None, occurred_on: date | None, today: date
+    session: Session,
+    entry: CareLogEntry,
+    *,
+    text: str | None,
+    occurred_on: date | None,
+    today: date,
+    user_id: str | None = None,
 ) -> CareLogEntry:
     """Rule 6: a planned entry becomes done with the outcome text (required) and the actual date
     (default: the planned one), never in the future. The purpose it had is kept as a revision."""
@@ -698,11 +775,14 @@ def complete_entry(
     entry.occurred_on = day
     entry.status = CareLogStatus.DONE
     entry.completed_at = now
+    bump_care_activity(session, entry.care_case_id, user_id, now)
     session.commit()
     return _reloaded(session, entry.id)
 
 
-def cancel_entry(session: Session, entry: CareLogEntry, *, reason: str | None) -> CareLogEntry:
+def cancel_entry(
+    session: Session, entry: CareLogEntry, *, reason: str | None, user_id: str | None = None
+) -> CareLogEntry:
     """Rule 6: a planned entry stays visible as cancelled, with an optional reason."""
     _lock_planned(session, entry)
     cleaned = _clean(reason)
@@ -712,6 +792,7 @@ def cancel_entry(session: Session, entry: CareLogEntry, *, reason: str | None) -
         )
     entry.status = CareLogStatus.CANCELLED
     entry.cancel_reason = cleaned
+    bump_care_activity(session, entry.care_case_id, user_id, _db_now(session))
     session.commit()
     return _reloaded(session, entry.id)
 

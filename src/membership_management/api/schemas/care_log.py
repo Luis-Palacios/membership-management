@@ -50,8 +50,13 @@ class CareLogCreateSchema(CamelModel):
     participants: list[int] = Field(default_factory=list)
     heard_from: str | None = None
     text: str | None = None
-    visibility: CareLogVisibility = CareLogVisibility.LEADERS
+    # Outside a care it defaults to `leaders`; inside one (`careCaseId`) sending it is a 422 `visibility`.
+    visibility: CareLogVisibility | None = None
     source: CareLogSourceInputSchema | None = None
+    # Part 2: write the entry inside this care (the caller opens it and holds `care: update`), and, for a
+    # manager, move the care's next check-in with it.
+    care_case_id: int | None = None
+    next_check_in_on: date | None = None
 
 
 class CareLogUpdateSchema(CamelModel):
@@ -170,13 +175,23 @@ class CareLogEntrySchema(CamelModel):
     created_at: datetime
 
 
+class CareLogCreatedSchema(CareLogEntrySchema):
+    """`POST /care-log`: the entry, plus what a check-in sent with it did to its care (both null / false
+    outside a care or without `nextCheckInOn`)."""
+
+    next_check_in_on: date | None = None
+    check_in_moved: bool = False
+
+
 class CareAudienceBodySchema(CamelModel):
     """An entry not saved yet: who it is about, who may see it, and who is "with" (counts are checked with
-    a `people` / `participants` code)."""
+    a `people` / `participants` code). With `careCaseId` the care's audience decides and `visibility` is
+    ignored."""
 
     people: list[CarePersonRefSchema] = Field(default_factory=list)
     visibility: CareLogVisibility = CareLogVisibility.LEADERS
     participants: list[int]
+    care_case_id: int | None = None
 
 
 class CareAudienceGainSchema(CamelModel):
@@ -214,6 +229,8 @@ class ReportCareDraftFieldsSchema(CamelModel):
     heard_from: str | None = None
     text: str | None = None
     visibility: CareLogVisibility = CareLogVisibility.LEADERS
+    # Only here to be refused (422 `care_case`): a queued entry never goes inside a care.
+    care_case_id: int | None = None
 
 
 class ReportCareDraftCreateSchema(ReportCareDraftFieldsSchema):

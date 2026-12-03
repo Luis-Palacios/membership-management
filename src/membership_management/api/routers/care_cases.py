@@ -2,10 +2,13 @@
 outside it every route is 404 and the care appears nowhere. Manage = an owner or `care: all` (403
 `owner` otherwise). Every write needs a linked member (409 `link`) and returns the whole detail."""
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from membership_management.api.care_access import CareContext, CareContextDep
 from membership_management.api.care_cases import care_detail
+from membership_management.api.care_log import source_input, source_visible
 from membership_management.api.care_owners import OwnersUnavailableError, care_view_user_ids
 from membership_management.api.church_time import church_now, church_today
 from membership_management.api.coded_errors import CodedHTTPError
@@ -17,30 +20,44 @@ from membership_management.api.schemas.care_cases import (
     CareCaseDetailSchema,
     CareCaseStartSchema,
     CareCaseUpdateSchema,
+    CareLinkBodySchema,
+    CareMovePreviewSchema,
     CareOwnerBodySchema,
     CareOwnerChangeSchema,
+    CareSourceInputSchema,
     CareStatusBodySchema,
+    CareWhoSchema,
 )
-from membership_management.api.schemas.care_log import CarePersonRefSchema
+from membership_management.api.schemas.care_log import CareLogSourceInputSchema, CarePersonRefSchema
 from membership_management.data.care.case_services import (
     CareChanges,
     CareConflictError,
     CareForbiddenError,
     CareNotFoundError,
     CareStart,
+    add_entry_link,
+    add_link,
     add_owner,
     care_can_open,
     get_care,
     mark_read,
+    move_preview,
     owner_members,
+    remove_link,
     remove_owner,
     set_status,
     start_care,
     take_care,
     update_care,
 )
-from membership_management.data.care.models import CareCase, CareVisibility
-from membership_management.data.care.services import CareLogInvalidError, PersonNotFoundError
+from membership_management.data.care.models import CareCase, CareLogSourceKind, CareVisibility
+from membership_management.data.care.results import SourceInput
+from membership_management.data.care.services import (
+    CareLogInvalidError,
+    PersonNotFoundError,
+    SourceNotFoundError,
+    resolve_source,
+)
 from membership_management.data.members.models import Member
 from membership_management.data.small_groups.results import PersonKey
 
@@ -74,6 +91,8 @@ def http_error(exc: Exception) -> HTTPException:
         return CodedHTTPError(403, exc.message, exc.code)
     if isinstance(exc, PersonNotFoundError):
         return HTTPException(status_code=404, detail="Person not found.")
+    if isinstance(exc, SourceNotFoundError):
+        return HTTPException(status_code=404, detail="Source not found.")
     if isinstance(exc, CareNotFoundError):
         return HTTPException(status_code=404, detail=_NOT_FOUND)
     if isinstance(exc, OwnersUnavailableError):
@@ -117,6 +136,33 @@ def detail_of(db: MembersSessionDep, ctx: CareContext, care_id: int) -> CareCase
     )
 
 
+def source_of(
+    db: MembersSessionDep, ctx: CareContext, source: CareSourceInputSchema
+) -> tuple[SourceInput | None, int | None]:
+    """What a care starts from or links to: a report row, section or thread the caller sees (a hidden one
+    is a 404), or a care log entry (its id, checked when it moves in)."""
+    if source.kind == "careLogEntry":
+        if source.entry_id is None:
+            raise CareLogInvalidError("source", "An entry source needs an entry.")
+        return None, source.entry_id
+    named = source_input(
+        CareLogSourceInputSchema(
+            kind=CareLogSourceKind(source.kind),
+            report_id=source.report_id,
+            member_id=source.member_id,
+            guest_id=source.guest_id,
+            section=source.section,
+            conversation_id=source.conversation_id,
+        )
+    )
+    ref = resolve_source(db, named)
+    if not source_visible(ref, ctx):
+        raise SourceNotFoundError
+    if named.kind == CareLogSourceKind.SECTION and not ref.held:
+        raise CareLogInvalidError("source", "A meeting that wasn't held has no sections.")
+    return named, None
+
+
 def allowed_owner_users(db: MembersSessionDep) -> frozenset[str]:
     """Users who hold `care: view`, asked of auth-server **outside** the database transaction (rule 27)."""
     db.rollback()
@@ -140,6 +186,7 @@ def post_care(
     user_id = ctx.claims.sub
     try:
         people = people_keys(body.people)
+        source, entry_id = (None, None) if body.source is None else source_of(db, ctx, body.source)
         owners: list[Member] = []
         if body.owners:
             owners = owner_members(db, body.owners, allowed_owner_users(db))
@@ -160,10 +207,56 @@ def post_care(
             user_id=user_id,
             member_id=author_id,
             today=church_today(),
+            source=source,
+            entry_id=entry_id,
         )
-    except (CareLogInvalidError, PersonNotFoundError, OwnersUnavailableError) as exc:
+    except (
+        CareLogInvalidError,
+        PersonNotFoundError,
+        OwnersUnavailableError,
+        SourceNotFoundError,
+        CareConflictError,
+        CareForbiddenError,
+        CareNotFoundError,
+    ) as exc:
         raise http_error(exc) from exc
     return detail_of(db, ctx, care_id)
+
+
+@router.get(
+    "/move-preview",
+    name="care_move_preview",
+    description=(
+        "Before moving a care log entry under a care (or starting one from it): does it narrow or widen who "
+        "sees the entry? Send `careCaseId`, or the `visibility` the new care would have"
+    ),
+    dependencies=[_can_view],
+)
+def get_move_preview(
+    db: MembersSessionDep,
+    ctx: CareContextDep,
+    entry_id: Annotated[int, Query(alias="entryId")],
+    care_case_id: Annotated[int | None, Query(alias="careCaseId")] = None,
+    visibility: CareVisibility | None = None,
+) -> CareMovePreviewSchema:
+    try:
+        if care_case_id is not None:
+            care = open_or_404(db, care_case_id, ctx)
+            after = care.visibility
+        elif visibility is not None:
+            after = visibility
+        else:
+            raise CareLogInvalidError("visibility", "Say which care, or who could see the new one.")
+        preview = move_preview(db, ctx.viewer, entry_id, after)
+    except (CareLogInvalidError, CareConflictError, CareNotFoundError) as exc:
+        raise http_error(exc) from exc
+    return CareMovePreviewSchema(
+        entry_id=preview.entry_id,
+        before="private" if preview.before == "private" else "leaders",
+        after=preview.after,
+        change=preview.change,
+        participants=[CareWhoSchema(member_id=m, name=n) for m, n in preview.participants],
+    )
 
 
 @router.get(
@@ -318,6 +411,64 @@ def delete_owner(
     actor_id = linked_member(member).id
     try:
         remove_owner(db, ctx.viewer, care_id, owner_member_id, user_id=ctx.claims.sub, member_id=actor_id)
+    except (CareForbiddenError, CareNotFoundError) as exc:
+        raise http_error(exc) from exc
+    return detail_of(db, ctx, care_id)
+
+
+@router.post(
+    "/{care_id}/links",
+    name="add_care_link",
+    description=(
+        "Link a report row, section or thread to the care, or move a care log entry into it (the caller "
+        "must see it)"
+    ),
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[_can_update],
+)
+def post_link(
+    care_id: int,
+    body: CareLinkBodySchema,
+    db: MembersSessionDep,
+    ctx: CareContextDep,
+    member: CurrentMemberDep,
+) -> CareCaseDetailSchema:
+    open_or_404(db, care_id, ctx)
+    actor_id = linked_member(member).id
+    try:
+        source, entry_id = source_of(db, ctx, body.source)
+        if entry_id is not None:
+            add_entry_link(db, ctx.viewer, care_id, entry_id, user_id=ctx.claims.sub, member_id=actor_id)
+        elif source is not None:
+            add_link(db, care_id, source, user_id=ctx.claims.sub, member_id=actor_id)
+    except (
+        CareLogInvalidError,
+        SourceNotFoundError,
+        CareConflictError,
+        CareForbiddenError,
+        CareNotFoundError,
+    ) as exc:
+        raise http_error(exc) from exc
+    return detail_of(db, ctx, care_id)
+
+
+@router.delete(
+    "/{care_id}/links/{link_id}",
+    name="remove_care_link",
+    description="Unlink a source from the care (a manager); the care keeps an event saying so",
+    dependencies=[_can_update],
+)
+def delete_link(
+    care_id: int,
+    link_id: int,
+    db: MembersSessionDep,
+    ctx: CareContextDep,
+    member: CurrentMemberDep,
+) -> CareCaseDetailSchema:
+    open_or_404(db, care_id, ctx)
+    actor_id = linked_member(member).id
+    try:
+        remove_link(db, ctx.viewer, care_id, link_id, user_id=ctx.claims.sub, member_id=actor_id)
     except (CareForbiddenError, CareNotFoundError) as exc:
         raise http_error(exc) from exc
     return detail_of(db, ctx, care_id)

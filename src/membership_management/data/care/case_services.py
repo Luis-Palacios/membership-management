@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import Any, Literal, TypedDict
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, joinedload, selectinload
 
@@ -23,13 +23,29 @@ from membership_management.data.care.models import (
     CareCaseRevision,
     CareEventKind,
     CareLogEntry,
+    CareLogSourceKind,
     CareStatus,
     CareVisibility,
 )
-from membership_management.data.care.queries import care_can_open_query, care_log_visible_condition
-from membership_management.data.care.services import CareLogInvalidError, check_people, load_entries
+from membership_management.data.care.queries import (
+    care_can_open_query,
+    care_log_entry_visible_query,
+    care_log_visible_condition,
+)
+from membership_management.data.care.results import CareLogFields, SourceInput
+from membership_management.data.care.services import (
+    CareLogInvalidError,
+    build_entry,
+    care_person_keys,
+    check_participants,
+    check_people,
+    get_entry,
+    load_entries,
+    validate_fields,
+)
 from membership_management.data.members.models import Member, MemberStatus
 from membership_management.data.query_helpers import all_as
+from membership_management.data.small_groups.models import ReportConversation
 from membership_management.data.small_groups.queries import people_query
 from membership_management.data.small_groups.results import PersonKey, TaggedPersonRow, person_key
 
@@ -328,10 +344,13 @@ def start_care(
     user_id: str,
     member_id: int,
     today: date,
+    source: SourceInput | None = None,
+    entry_id: int | None = None,
 ) -> int:
-    """Rules 14 to 16: validates, checks the people are in the caller's scope, writes the care with its
-    people, owners and a `started` event, and returns its id. Starting doesn't give the starter access
-    (rule 18): the caller may not be able to open it afterwards."""
+    """Rules 14 to 16, 34: validates, checks the people are in the caller's scope, writes the care with its
+    people, owners and a `started` event, and returns its id. `source` (a report row, section or thread the
+    route checked the caller may see) becomes its first link; `entry_id` moves that care log entry in.
+    Starting doesn't give the starter access (rule 18): the caller may not be able to open it afterwards."""
     title = _title(start.title)
     description = _description(start.description)
     others = _others(start.others)
@@ -366,11 +385,21 @@ def start_care(
     )
     session.add(care)
     session.flush()
+    link_id: int | None = None
+    if source is not None:
+        link = link_row(care.id, source, user_id)
+        session.add(link)
+        session.flush()
+        link_id = link.id
+    if entry_id is not None:
+        move_entry_in(
+            session, viewer, care, entry_id, user_id=user_id, member_id=member_id, now=now, write_event=False
+        )
     add_event(
         session,
         care,
         CareEventKind.STARTED,
-        {"linkId": None, "entryId": None},
+        {"linkId": link_id, "entryId": entry_id},
         user_id=user_id,
         member_id=member_id,
         now=now,
@@ -636,6 +665,273 @@ def remove_owner(
         now=_db_now(session),
     )
     session.commit()
+
+
+# --- Entries inside a care, links and moving entries in ------------------------------------------
+
+
+@dataclass(frozen=True)
+class EntryInCare:
+    """What writing an entry inside a care did besides the entry."""
+
+    entry_id: int
+    next_check_in_on: date | None
+    check_in_moved: bool
+
+
+def create_entry_in_care(
+    session: Session,
+    viewer: CareLogViewer,
+    care_id: int,
+    fields: CareLogFields,
+    *,
+    author_user_id: str,
+    author_member_id: int,
+    source: SourceInput | None,
+    next_check_in_on: date | None,
+    today: date,
+) -> EntryInCare:
+    """Rules 9, 23, 28: an entry inside the care (no visibility of its own, people optional but the care's
+    own). Sending `nextCheckInOn` moves the care's check-in and is a manager's (403 `owner`; 422 `check_in`
+    on a closed care or a past date). It is an update of the care. The route checked the caller opens the
+    care and holds `care: update`."""
+    care = _lock_care(session, care_id)
+    fields = validate_fields(fields, today=today, previous=None, in_care=True)
+    allowed = care_person_keys(session, care_id)
+    if any(person not in allowed for person in fields.people):
+        raise CareLogInvalidError("people", "Add them to the care first.")
+    check_participants(session, fields.participants)
+    moved = False
+    if next_check_in_on is not None:
+        _require_manager(viewer, care)
+        if care.status == CareStatus.CLOSED:
+            raise CareLogInvalidError("check_in", "A closed care has no check-in: reopen it first.")
+        new_date = _check_in_date(next_check_in_on, today=today)
+        moved = new_date != care.next_check_in_on
+        care.next_check_in_on = new_date
+    entry = build_entry(
+        replace(fields, visibility=None),
+        author_user_id=author_user_id,
+        author_member_id=author_member_id,
+        source=source,
+    )
+    entry.care_case_id = care_id
+    session.add(entry)
+    session.flush()
+    touch(care, user_id=author_user_id, now=_db_now(session))
+    entry_id = entry.id
+    check_in = care.next_check_in_on
+    session.commit()
+    return EntryInCare(entry_id=entry_id, next_check_in_on=check_in, check_in_moved=moved)
+
+
+def link_row(care_id: int, source: SourceInput, user_id: str) -> CareCaseLink:
+    """A link with the source columns a care log entry's source has."""
+    link = CareCaseLink(care_case_id=care_id, source_kind=source.kind, created_by_user_id=user_id)
+    if source.kind == CareLogSourceKind.ATTENDANCE and source.person is not None:
+        link.source_report_id = source.report_id
+        link.source_member_id = source.person[1] if source.person[0] == "member" else None
+        link.source_guest_id = source.person[1] if source.person[0] == "guest" else None
+    elif source.kind == CareLogSourceKind.SECTION:
+        link.source_report_id = source.report_id
+        link.source_section = source.section
+    else:
+        link.source_conversation_id = source.conversation_id
+    return link
+
+
+def _same_source(link: CareCaseLink, source: SourceInput) -> bool:
+    if link.source_kind != source.kind:
+        return False
+    if source.kind == CareLogSourceKind.ATTENDANCE and source.person is not None:
+        kind, person_id = source.person
+        return link.source_report_id == source.report_id and (
+            link.source_member_id == person_id if kind == "member" else link.source_guest_id == person_id
+        )
+    if source.kind == CareLogSourceKind.SECTION:
+        return link.source_report_id == source.report_id and link.source_section == source.section
+    return link.source_conversation_id == source.conversation_id
+
+
+def add_link(session: Session, care_id: int, source: SourceInput, *, user_id: str, member_id: int) -> int:
+    """Rules 35, 36: link a report row, section or thread to the care (the route checked the caller sees
+    it and opens the care). Not on a closed care; not twice."""
+    care = _lock_care(session, care_id)
+    if care.status == CareStatus.CLOSED:
+        raise CareConflictError("closed", "A closed care takes no new links: reopen it first.")
+    if any(_same_source(link, source) for link in care_links(session, care_id)):
+        raise CareConflictError("already_linked", "This is already linked to the care.")
+    link = link_row(care_id, source, user_id)
+    session.add(link)
+    session.flush()
+    link_id = link.id
+    add_event(
+        session,
+        care,
+        CareEventKind.LINKED,
+        {"linkId": link_id},
+        user_id=user_id,
+        member_id=member_id,
+        now=_db_now(session),
+    )
+    session.commit()
+    return link_id
+
+
+def remove_link(
+    session: Session,
+    viewer: CareLogViewer,
+    care_id: int,
+    link_id: int,
+    *,
+    user_id: str,
+    member_id: int,
+) -> None:
+    """A manager unlinks a source; the care keeps what it learned (the link row goes, an event stays)."""
+    care = _lock_care(session, care_id)
+    _require_manager(viewer, care)
+    link = session.scalars(
+        select(CareCaseLink).where(CareCaseLink.id == link_id, CareCaseLink.care_case_id == care_id)
+    ).one_or_none()
+    if link is None:
+        raise CareNotFoundError
+    session.delete(link)
+    add_event(
+        session,
+        care,
+        CareEventKind.UNLINKED,
+        {"linkId": link_id, "reason": "removed"},
+        user_id=user_id,
+        member_id=member_id,
+        now=_db_now(session),
+    )
+    session.commit()
+
+
+def unlink_report_sources(session: Session, report_id: int, *, user_id: str) -> None:
+    """Part 2 decisions 9: a report is about to be deleted. Each link to it (or to one of its threads)
+    gets an `unlinked` event in the same transaction; the foreign keys then null its ids."""
+    conversations = select(ReportConversation.id).where(ReportConversation.report_id == report_id)
+    links = session.scalars(
+        select(CareCaseLink).where(
+            or_(
+                CareCaseLink.source_report_id == report_id,
+                CareCaseLink.source_conversation_id.in_(conversations),
+            )
+        )
+    ).all()
+    now = _db_now(session)
+    for link in links:
+        care = session.get(CareCase, link.care_case_id)
+        if care is not None:
+            add_event(
+                session,
+                care,
+                CareEventKind.UNLINKED,
+                {"linkId": link.id, "reason": "reportDeleted"},
+                user_id=user_id,
+                member_id=None,
+                now=now,
+            )
+
+
+def move_entry_in(
+    session: Session,
+    viewer: CareLogViewer,
+    care: CareCase,
+    entry_id: int,
+    *,
+    user_id: str,
+    member_id: int,
+    now: datetime,
+    write_event: bool = True,
+) -> None:
+    """Rules 34, 35: a care log entry the caller sees moves inside the care. Its author or `careLog: all`
+    only (403 `author`); not one already in a care (409 `in_care`); its people must be the care's (422
+    `people`). Its own visibility goes (the care's audience decides) and its participants stay."""
+    if session.scalar(care_log_entry_visible_query(viewer, entry_id)) is None:
+        raise CareNotFoundError
+    session.execute(select(CareLogEntry.id).where(CareLogEntry.id == entry_id).with_for_update())
+    entry = session.scalars(
+        select(CareLogEntry)
+        .options(selectinload(CareLogEntry.people))
+        .where(CareLogEntry.id == entry_id, CareLogEntry.deleted_at.is_(None))
+        .execution_options(populate_existing=True)
+    ).one_or_none()
+    if entry is None:
+        raise CareNotFoundError
+    if entry.care_case_id is not None:
+        raise CareConflictError("in_care", "This entry is already inside a care.")
+    if not (viewer.sees_all or entry.author_user_id == user_id):
+        raise CareForbiddenError("author", "Only the entry's author or an elder can move it into a care.")
+    allowed = care_person_keys(session, care.id)
+    if any(person_key(p.member_id, p.guest_id) not in allowed for p in entry.people):
+        raise CareLogInvalidError("people", "Add the people the entry is about to the care first.")
+    before = entry.visibility.value if entry.visibility is not None else None
+    entry.care_case_id = care.id
+    entry.visibility = None
+    session.flush()
+    if write_event:
+        add_event(
+            session,
+            care,
+            CareEventKind.ENTRY_MOVED,
+            {"entryId": entry_id, "visibilityBefore": before},
+            user_id=user_id,
+            member_id=member_id,
+            now=now,
+        )
+    else:
+        touch(care, user_id=user_id, now=now)
+
+
+def add_entry_link(
+    session: Session, viewer: CareLogViewer, care_id: int, entry_id: int, *, user_id: str, member_id: int
+) -> None:
+    """`POST /care-cases/{id}/links` with a care log entry: move it in (not on a closed care)."""
+    care = _lock_care(session, care_id)
+    if care.status == CareStatus.CLOSED:
+        raise CareConflictError("closed", "A closed care takes no new entries moved in: reopen it first.")
+    move_entry_in(session, viewer, care, entry_id, user_id=user_id, member_id=member_id, now=_db_now(session))
+    session.commit()
+
+
+# Rule 34: how wide an audience is, to say whether moving an entry in narrows or widens who sees it.
+_AUDIENCE_RANK = {"private": 0, "leaders": 1, "peoplesLeaders": 1, "allLeaders": 2}
+
+
+@dataclass(frozen=True)
+class MovePreview:
+    entry_id: int
+    before: str
+    after: CareVisibility
+    change: Literal["narrows", "widens", "same"]
+    participants: list[tuple[int, str]]
+
+
+def move_preview(
+    session: Session, viewer: CareLogViewer, entry_id: int, after: CareVisibility
+) -> MovePreview:
+    """What moving the entry under a care with this visibility would change (rule 34). The participants
+    keep the entry whatever it says (rule 9)."""
+    entry = get_entry(session, entry_id)
+    if entry is None or session.scalar(care_log_entry_visible_query(viewer, entry_id)) is None:
+        raise CareNotFoundError
+    if entry.care_case_id is not None or entry.visibility is None:
+        raise CareConflictError("in_care", "This entry is already inside a care.")
+    before = entry.visibility.value
+    rank_before = _AUDIENCE_RANK[before]
+    rank_after = _AUDIENCE_RANK[after.value]
+    change: Literal["narrows", "widens", "same"] = (
+        "same" if rank_after == rank_before else "narrows" if rank_after < rank_before else "widens"
+    )
+    return MovePreview(
+        entry_id=entry_id,
+        before=before,
+        after=after,
+        change=change,
+        participants=[(p.member_id, p.member.name) for p in entry.participants],
+    )
 
 
 def mark_read(session: Session, care_id: int, user_id: str) -> None:

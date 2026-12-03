@@ -922,10 +922,19 @@ def phone_last4(phone: str | None) -> str | None:
     return digits[-4:] if len(digits) >= 4 else None
 
 
-def delete_report(session: Session, report: SmallGroupReport) -> None:
-    """Delete the report; its attendance rows go with it (rule 8: not when the group is closed)."""
+def delete_report(
+    session: Session,
+    report: SmallGroupReport,
+    *,
+    before_delete: Callable[[Session, SmallGroupReport], object] | None = None,
+) -> None:
+    """Delete the report; its attendance rows go with it (rule 8: not when the group is closed).
+    `before_delete` runs first, in the same transaction (care writes the `unlinked` events of the cares
+    linked to it; this package can't import care)."""
     if report.small_group.closed_at is not None:
         raise SmallGroupClosedError
+    if before_delete is not None:
+        before_delete(session, report)
     session.delete(report)
     session.commit()
 

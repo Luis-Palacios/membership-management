@@ -90,6 +90,8 @@ def _person_ref(ref: CarePersonRefSchema, code: str, message: str) -> PersonKey:
 
 
 def _fields(body: ReportCareDraftFieldsSchema) -> CareLogFields:
+    if body.care_case_id is not None:
+        raise CareLogInvalidError("care_case", "A queued entry can't go inside a care.")
     return CareLogFields(
         kind=body.kind,
         status=body.status,

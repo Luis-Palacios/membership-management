@@ -5,12 +5,17 @@ from typing import TYPE_CHECKING, Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from membership_management.api.care_access import CareContext, CareContextDep
-from membership_management.api.care_log import entry_schemas, meeting_mode_from_api, source_visible
+from membership_management.api.care_log import (
+    entry_schemas,
+    meeting_mode_from_api,
+    source_input,
+    source_visible,
+)
 from membership_management.api.church_time import church_now, church_today
 from membership_management.api.coded_errors import CodedHTTPError
 from membership_management.api.current_member import CurrentMemberDep
 from membership_management.api.dependencies import MembersSessionDep
-from membership_management.api.jwt_auth import get_current_claims, require_permission
+from membership_management.api.jwt_auth import get_current_claims, has_permission, require_permission
 from membership_management.api.rate_limit import default_user_rate_limit
 from membership_management.api.schemas.care_log import (
     CareAudienceBodySchema,
@@ -19,18 +24,30 @@ from membership_management.api.schemas.care_log import (
     CareLogCancelSchema,
     CareLogComingUpSchema,
     CareLogCompleteSchema,
+    CareLogCreatedSchema,
     CareLogCreateSchema,
     CareLogEntrySchema,
     CareLogNoteBodySchema,
-    CareLogSourceInputSchema,
     CareLogUpdateSchema,
     CarePersonRefSchema,
     CarePersonSearchRowSchema,
 )
 from membership_management.api.schemas.person import PersonSchema
 from membership_management.api.schemas.small_group_reports import TagSearchGroupSchema
-from membership_management.data.care.models import CareLogEntry, CareLogKind, CareLogSourceKind
-from membership_management.data.care.results import CareLogFields, SourceInput
+from membership_management.data.care.case_services import (
+    CareConflictError,
+    CareForbiddenError,
+    CareNotFoundError,
+    care_can_open,
+    create_entry_in_care,
+)
+from membership_management.data.care.models import (
+    CareLogEntry,
+    CareLogKind,
+    CareLogSourceKind,
+    CareLogVisibility,
+)
+from membership_management.data.care.results import CareLogFields
 from membership_management.data.care.services import (
     MAX_PARTICIPANTS,
     MAX_PEOPLE,
@@ -58,6 +75,7 @@ from membership_management.data.care.services import (
     is_participant,
     participant_users,
     participants_gaining,
+    participants_gaining_in_care,
     resolve_source,
     search_people,
     update_entry,
@@ -99,6 +117,12 @@ def _http_error(exc: Exception) -> HTTPException:
         return CodedHTTPError(422, exc.message, exc.code)
     if isinstance(exc, PersonNotFoundError):
         return HTTPException(status_code=404, detail="Person not found.")
+    if isinstance(exc, CareForbiddenError):
+        return CodedHTTPError(403, exc.message, exc.code)
+    if isinstance(exc, CareConflictError):
+        return CodedHTTPError(409, exc.message, exc.code)
+    if isinstance(exc, CareNotFoundError):
+        return HTTPException(status_code=404, detail="Care not found.")
     if isinstance(exc, SourceNotFoundError):
         return HTTPException(status_code=404, detail="Source not found.")
     if isinstance(exc, NotPlannedError):
@@ -128,23 +152,6 @@ def _people(refs: list[CarePersonRefSchema]) -> list[PersonKey]:
             ("member", ref.member_id) if ref.member_id is not None else ("guest", ref.guest_id or 0)
         )
     return people
-
-
-def _source_input(source: CareLogSourceInputSchema) -> SourceInput:
-    if source.kind == CareLogSourceKind.ATTENDANCE:
-        if source.report_id is None or (source.member_id is None) == (source.guest_id is None):
-            raise CareLogInvalidError("source", "An attendance source needs a report and one person.")
-        person: PersonKey = (
-            ("member", source.member_id) if source.member_id is not None else ("guest", source.guest_id or 0)
-        )
-        return SourceInput(CareLogSourceKind.ATTENDANCE, report_id=source.report_id, person=person)
-    if source.kind == CareLogSourceKind.SECTION:
-        if source.report_id is None or source.section is None:
-            raise CareLogInvalidError("source", "A section source needs a report and a section.")
-        return SourceInput(CareLogSourceKind.SECTION, report_id=source.report_id, section=source.section)
-    if source.conversation_id is None:
-        raise CareLogInvalidError("source", "A conversation source needs a conversation.")
-    return SourceInput(CareLogSourceKind.CONVERSATION, conversation_id=source.conversation_id)
 
 
 def _entry_or_404(db: MembersSessionDep, entry_id: int, ctx: CareContext) -> CareLogEntry:
@@ -202,40 +209,80 @@ def get_people_search(
 )
 def post_entry(
     body: CareLogCreateSchema, db: MembersSessionDep, ctx: CareContextDep, member: CurrentMemberDep
-) -> CareLogEntrySchema:
+) -> CareLogCreatedSchema:
     author = _linked_member(member)
+    in_care = body.care_case_id is not None
     try:
-        source = _source_input(body.source) if body.source is not None else None
+        source = source_input(body.source) if body.source is not None else None
         if source is not None:
             ref = resolve_source(db, source)
             if not source_visible(ref, ctx):
                 raise SourceNotFoundError
             if source.kind == CareLogSourceKind.SECTION and not ref.held:
                 raise CareLogInvalidError("source", "A meeting that wasn't held has no sections.")
+        if body.next_check_in_on is not None and not in_care:
+            raise CareLogInvalidError("check_in", "A check-in belongs to a care: send `careCaseId`.")
+        if in_care and body.visibility is not None:
+            raise CareLogInvalidError("visibility", "An entry inside a care follows the care's audience.")
+        fields = CareLogFields(
+            kind=body.kind,
+            status=body.status,
+            meeting_mode=meeting_mode_from_api(body.meeting_mode),
+            occurred_on=body.occurred_on,
+            occurred_at_time=body.occurred_at_time,
+            text=body.text,
+            heard_from=body.heard_from,
+            others=body.others,
+            visibility=None if in_care else (body.visibility or CareLogVisibility.LEADERS),
+            people=_people(body.people),
+            participants=body.participants,
+        )
+        if body.care_case_id is not None:
+            if not care_can_open(db, ctx.viewer, body.care_case_id):
+                raise HTTPException(status_code=404, detail="Care not found.")
+            if not has_permission(ctx.claims, "care", "update"):
+                raise CareForbiddenError("care_update", "You can't write inside a care.")
+            written = create_entry_in_care(
+                db,
+                ctx.viewer,
+                body.care_case_id,
+                fields,
+                author_user_id=ctx.claims.sub,
+                author_member_id=author.id,
+                source=source,
+                next_check_in_on=body.next_check_in_on,
+                today=church_today(),
+            )
+            entry = get_entry(db, written.entry_id)
+            if entry is None:  # pragma: no cover - just committed
+                raise HTTPException(status_code=404, detail=_NOT_FOUND)
+            return CareLogCreatedSchema.model_validate(
+                _schema(db, ctx, entry), from_attributes=True
+            ).model_copy(
+                update={
+                    "next_check_in_on": written.next_check_in_on,
+                    "check_in_moved": written.check_in_moved,
+                }
+            )
         entry = create_entry(
             db,
             ctx.viewer,
-            CareLogFields(
-                kind=body.kind,
-                status=body.status,
-                meeting_mode=meeting_mode_from_api(body.meeting_mode),
-                occurred_on=body.occurred_on,
-                occurred_at_time=body.occurred_at_time,
-                text=body.text,
-                heard_from=body.heard_from,
-                others=body.others,
-                visibility=body.visibility,
-                people=_people(body.people),
-                participants=body.participants,
-            ),
+            fields,
             author_user_id=ctx.claims.sub,
             author_member_id=author.id,
             source=source,
             today=church_today(),
         )
-    except (CareLogInvalidError, PersonNotFoundError, SourceNotFoundError) as exc:
+    except (
+        CareLogInvalidError,
+        PersonNotFoundError,
+        SourceNotFoundError,
+        CareForbiddenError,
+        CareConflictError,
+        CareNotFoundError,
+    ) as exc:
         raise _http_error(exc) from exc
-    return _schema(db, ctx, entry)
+    return CareLogCreatedSchema.model_validate(_schema(db, ctx, entry), from_attributes=True)
 
 
 @router.get(
@@ -298,8 +345,14 @@ def post_audience(
             raise CareLogInvalidError(
                 "participants", f"Pick between 1 and {MAX_PARTICIPANTS} people to check."
             )
-        # The same reach as logging: nobody learns about people outside their own scope.
-        check_people(db, ctx.viewer, people)
+        if body.care_case_id is not None:
+            # Inside a care the care's audience decides: the caller must open it, and the people are the
+            # care's own, so there is no scope to check.
+            if not care_can_open(db, ctx.viewer, body.care_case_id):
+                raise HTTPException(status_code=404, detail="Care not found.")
+        else:
+            # The same reach as logging: nobody learns about people outside their own scope.
+            check_people(db, ctx.viewer, people)
         users = participant_users(db, participants)
         user_ids = {member_id: user_id for member_id, (_, user_id) in users.items()}
     except (CareLogInvalidError, PersonNotFoundError) as exc:
@@ -323,15 +376,26 @@ def post_audience(
             # Unreachable, not configured or an answer we can't read: unknown, never a 5xx.
             logger.warning("care log audience: permissions unavailable (%s)", type(exc).__name__)
             perms_by_user = None
-    gaining = participants_gaining(
-        db,
-        participants=participants,
-        user_ids=user_ids,
-        people=people,
-        visibility=body.visibility,
-        perms_by_user=perms_by_user,
-        caller_member_id=caller_member_id,
-    )
+    if body.care_case_id is not None:
+        gaining = participants_gaining_in_care(
+            db,
+            care_id=body.care_case_id,
+            participants=participants,
+            user_ids=user_ids,
+            people=people,
+            perms_by_user=perms_by_user,
+            caller_member_id=caller_member_id,
+        )
+    else:
+        gaining = participants_gaining(
+            db,
+            participants=participants,
+            user_ids=user_ids,
+            people=people,
+            visibility=body.visibility,
+            perms_by_user=perms_by_user,
+            caller_member_id=caller_member_id,
+        )
     if gaining is None:
         return CareAudienceSchema(gains=None)
     return CareAudienceSchema(gains=[CareAudienceGainSchema(member_id=m, name=users[m][0]) for m in gaining])
@@ -441,7 +505,14 @@ def post_complete(
     entry = _entry_or_404(db, entry_id, ctx)
     _author_or_participant(entry, ctx)
     try:
-        entry = complete_entry(db, entry, text=body.text, occurred_on=body.occurred_on, today=church_today())
+        entry = complete_entry(
+            db,
+            entry,
+            text=body.text,
+            occurred_on=body.occurred_on,
+            today=church_today(),
+            user_id=ctx.claims.sub,
+        )
     except (CareLogInvalidError, NotPlannedError, EntryGoneError) as exc:
         raise _http_error(exc) from exc
     return _schema(db, ctx, entry)
@@ -459,7 +530,9 @@ def post_cancel(
     entry = _entry_or_404(db, entry_id, ctx)
     _author_or_participant(entry, ctx)
     try:
-        entry = cancel_entry(db, entry, reason=body.reason if body is not None else None)
+        entry = cancel_entry(
+            db, entry, reason=body.reason if body is not None else None, user_id=ctx.claims.sub
+        )
     except (CareLogInvalidError, NotPlannedError, EntryGoneError) as exc:
         raise _http_error(exc) from exc
     return _schema(db, ctx, entry)

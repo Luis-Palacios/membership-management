@@ -179,3 +179,15 @@ class CareOwnerBodySchema(CamelModel):
 
 class CareLinkBodySchema(CamelModel):
     source: CareSourceInputSchema
+
+
+class CareMovePreviewSchema(CamelModel):
+    """What moving an entry under a care would do to who sees it (rule 34). `participants` keep the entry
+    whatever `change` says; its author always does."""
+
+    entry_id: int
+    before: Literal["leaders", "private"]
+    after: CareVisibility
+    change: Literal["narrows", "widens", "same"]
+    participants: list[CareWhoSchema]
+    author_keeps_access: bool = True

@@ -81,6 +81,7 @@ from membership_management.api.schemas.small_group_reports import (
     WeekReportSchema,
     WeekSmallGroupSchema,
 )
+from membership_management.data.care.case_services import unlink_report_sources
 from membership_management.data.care.report_drafts import (
     QueuedEntryFailure,
     create_queued_entries,
@@ -1002,10 +1003,16 @@ def post_submit_small_group_report(
         Depends(rate_limit("20/minute", scope="delete_small_group_report")),
     ],
 )
-def delete_small_group_report(report_id: int, db: MembersSessionDep, scope: SmallGroupScopeDep) -> Response:
+def delete_small_group_report(
+    report_id: int, db: MembersSessionDep, scope: SmallGroupScopeDep, claims: CurrentClaimsDep
+) -> Response:
     report = _report_or_404(db, report_id, scope)
+
+    def unlink_cares(session: Session, deleted: SmallGroupReport) -> None:
+        unlink_report_sources(session, deleted.id, user_id=claims.sub)
+
     try:
-        delete_report(db, report)
+        delete_report(db, report, before_delete=unlink_cares)
     except SmallGroupClosedError as exc:
         raise _http_error(exc) from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)

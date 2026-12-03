@@ -16,17 +16,20 @@ from membership_management.api.schemas.care_log import (
     CareLogParticipantSchema,
     CareLogPersonSchema,
     CareLogSourceGroupSchema,
+    CareLogSourceInputSchema,
     CareLogSourceSchema,
     MeetingModeValue,
 )
 from membership_management.data.care.models import (
     CareLogEntry,
     CareLogEntryPerson,
+    CareLogSourceKind,
     CareLogStatus,
     MeetingMode,
 )
-from membership_management.data.care.results import SourceRef
+from membership_management.data.care.results import SourceInput, SourceRef
 from membership_management.data.care.services import (
+    CareLogInvalidError,
     can_add_note,
     is_participant,
     notes_for_entries,
@@ -45,6 +48,25 @@ _MODE_FROM_API: dict[str, MeetingMode] = {value: mode for mode, value in _MODE_T
 
 def meeting_mode_from_api(value: str | None) -> MeetingMode | None:
     return _MODE_FROM_API[value] if value is not None else None
+
+
+def source_input(source: CareLogSourceInputSchema) -> SourceInput:
+    """The source the caller named, checked for shape (422 `source`); whether it exists and may be seen is
+    for `resolve_source` and `source_visible`."""
+    if source.kind == CareLogSourceKind.ATTENDANCE:
+        if source.report_id is None or (source.member_id is None) == (source.guest_id is None):
+            raise CareLogInvalidError("source", "An attendance source needs a report and one person.")
+        person: PersonKey = (
+            ("member", source.member_id) if source.member_id is not None else ("guest", source.guest_id or 0)
+        )
+        return SourceInput(CareLogSourceKind.ATTENDANCE, report_id=source.report_id, person=person)
+    if source.kind == CareLogSourceKind.SECTION:
+        if source.report_id is None or source.section is None:
+            raise CareLogInvalidError("source", "A section source needs a report and a section.")
+        return SourceInput(CareLogSourceKind.SECTION, report_id=source.report_id, section=source.section)
+    if source.conversation_id is None:
+        raise CareLogInvalidError("source", "A conversation source needs a conversation.")
+    return SourceInput(CareLogSourceKind.CONVERSATION, conversation_id=source.conversation_id)
 
 
 def source_visible(ref: SourceRef, ctx: CareContext) -> bool:

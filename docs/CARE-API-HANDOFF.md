@@ -95,7 +95,7 @@ Keep the existing conventions:
 | **Part 2, branch `feature/care`** (spec rules 14–40, plus 3, 8, 9, 13, 47–72 where they meet) | | |
 | 0. Handoff brought up to date (*Part 2 decisions*) | ✅ | the commit "Update the care Part 2 handoff" |
 | 6. Migration, models, seed (care) | ✅ | `2565927` |
-| 7. Access, create, read, edit, status, owners, read marks | ⬜ | |
+| 7. Access, create, read, edit, status, owners, read marks | ✅ | `b3bbf61` |
 | 8. Entries inside a care, check-ins, links, moving entries in | ⬜ | |
 | 9. Care lists, counts, prayer summaries | ⬜ | |
 | 10. `care` timeline source and linked-care lookups | ⬜ | |
