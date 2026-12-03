@@ -87,7 +87,8 @@ Keep the existing conventions:
 | 1d.2 Queued entries and the submit | ✅ | `8210bef` |
 | 1d.3 A report's entries | ✅ | `042d47d` |
 | 1d.4 Docs (Part 1d) | ✅ | `ae390a0` |
-| Review fixes (Part 1d): seeded queue submittable, past plans created at submit, `dropUnreachable` / `droppable`, PATCH reloads under the lock | ✅ | the commit "Address the Part 1d review notes" |
+| Review fixes (Part 1d): seeded queue submittable, past plans created at submit, `dropUnreachable` / `droppable`, PATCH reloads under the lock | ✅ | `3b35efa` |
+| PR review fixes (#84): report deleted before the lock is 404, viewers built under the lock (no `retry` reason), unused code, `ctx.member` | ✅ | the commit "Address the #84 review notes" |
 | **Part 2, branch `feature/care`** | | |
 | 6. Migration, models, seed (care) | ⬜ | |
 | 7. Access, create, read, edit, status, owners, read marks | ⬜ | |
@@ -396,13 +397,16 @@ Keep the existing conventions:
 - *(Part 1d)* **The submit hook.** `data/care/` imports the small groups services, so `submit_report` can't
   import the care code. It takes `before_submit(session, report)`, run after its checks and before the
   status changes, and the route passes `create_queued_entries` through a closure. The viewers are built in
-  the route first (`viewer_of_writer`), from `author_perms` and today's scopes, with no auth-server call.
+  that closure (*PR #84 review*: after the report's lock, so an early submit failure runs no queries and the
+  perms and scopes are current), by `viewer_of_writer` from `author_perms` and today's scopes, with no
+  auth-server call.
 - *(Part 1d)* **All entries are validated before any is added**, so a failing submit has nothing to roll
   back: the first failure raises `QueuedEntryFailure` and the report stays a draft with its queue intact. A
   writer whose perms or scope no longer reach the person fails with reason `people` (a person who left the
   roster stays a valid source only while the writer still reaches them, e.g. with `members: all`); one
-  whose member is no longer linked to their user fails with `link`; an entry queued between building the
-  viewers and the lock fails with `retry`.
+  whose member is no longer linked to their user fails with `link`. There is no `retry` reason any more
+  (#84 review): queue writes take the report's lock, so the queue can't change between the submit's lock and
+  the viewers.
 - *(Part 1d)* **The writes lock the report row** (`lock_draft_report`) and re-check it is still a draft, so a
   queue write can't race the submit; on a submitted report every write is 409 `submitted` (checked before
   looking the draft up, since the queue is gone by then). `GET` of a submitted report's drafts is an empty
@@ -430,7 +434,7 @@ Keep the existing conventions:
   `dropUnreachable` (default false). The submit now collects every failure: a non-droppable one is raised
   first (`droppable: false`, whatever the flag), so the dialog never offers to drop when that wouldn't
   help; otherwise, without the flag the first droppable failure is raised (`droppable: true`), and with it
-  every droppable entry is deleted, not created, and the submit goes on. `retry` is not droppable. The
+  every droppable entry is deleted, not created, and the submit goes on. The
   422 `care_draft` body gains `droppable`.
 - *(Part 1d, review)* **PATCH and DELETE reload the draft under the report's lock** (`queue_draft` takes
   `draft_id`, `delete_draft` too), so a draft deleted meanwhile is 404 (`DraftGoneError`), not a 500.
@@ -1106,7 +1110,7 @@ for the owner picker (rule 27):
     has it. 422 `{ detail, code: "care_draft", draftId, writer: { memberId, name }, person: { memberId |
     guestId, name }, reason, droppable }` when a queued entry (any writer's) can't become an entry;
     `reason` is the inner code (`text`, `people`, `participants`, `kind_status`, ... or `link`,
-    `not_visible`, `retry`); nothing was submitted and the queue is intact. `droppable: true` only for
+    `not_visible`); nothing was submitted and the queue is intact. `droppable: true` only for
     `link`, `not_visible` and `people` for a person the writer no longer reaches: send the submit again with
     `dropUnreachable: true` to submit without those entries. A failure with `droppable: false` is always
     reported first (the first by id), so offering to drop always helps. A writer other than the submit's

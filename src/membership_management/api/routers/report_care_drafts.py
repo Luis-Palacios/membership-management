@@ -12,7 +12,6 @@ from membership_management.api.care_access import CareContext, CareContextDep
 from membership_management.api.care_log import entry_schemas, meeting_mode_from_api
 from membership_management.api.church_time import church_now, church_today
 from membership_management.api.coded_errors import CodedHTTPError
-from membership_management.api.current_member import CurrentMemberDep
 from membership_management.api.dependencies import MembersSessionDep
 from membership_management.api.jwt_auth import get_current_claims, require_permission
 from membership_management.api.rate_limit import default_user_rate_limit
@@ -48,7 +47,7 @@ from membership_management.data.query_helpers import all_as
 from membership_management.data.small_groups.models import ReportStatus, SmallGroupReport
 from membership_management.data.small_groups.queries import people_query
 from membership_management.data.small_groups.results import PersonKey, TaggedPersonRow, person_key
-from membership_management.data.small_groups.services import get_report
+from membership_management.data.small_groups.services import ReportGoneError, get_report
 
 router = APIRouter(
     prefix="/small-group-reports/{report_id}/care-drafts",
@@ -113,6 +112,8 @@ def _http_error(exc: Exception) -> HTTPException:
         return CodedHTTPError(422, exc.message, exc.code)
     if isinstance(exc, PersonNotFoundError):
         return HTTPException(status_code=404, detail="Person not found.")
+    if isinstance(exc, ReportGoneError):
+        return HTTPException(status_code=404, detail="Small group report not found.")
     if isinstance(exc, DraftGoneError):
         return HTTPException(status_code=404, detail="Care draft not found.")
     if isinstance(exc, ReportSubmittedError):
@@ -208,9 +209,8 @@ def post_care_draft(
     body: ReportCareDraftCreateSchema,
     db: MembersSessionDep,
     ctx: CareContextDep,
-    member: CurrentMemberDep,
 ) -> ReportCareDraftSchema:
-    author = _linked(member)
+    author = _linked(ctx.member)
     report = _draft_report_or_404(db, report_id, ctx)
     try:
         row = _person_ref(body.row, "row", "A row is a member or a guest, not both.")
@@ -230,6 +230,7 @@ def post_care_draft(
         CareLogInvalidError,
         PersonNotFoundError,
         ReportSubmittedError,
+        ReportGoneError,
         RowNotOnReportError,
         TooManyQueuedError,
     ) as exc:
@@ -248,9 +249,8 @@ def patch_care_draft(
     body: ReportCareDraftFieldsSchema,
     db: MembersSessionDep,
     ctx: CareContextDep,
-    member: CurrentMemberDep,
 ) -> ReportCareDraftSchema:
-    author = _linked(member)
+    author = _linked(ctx.member)
     report = _draft_report_or_404(db, report_id, ctx)
     try:
         draft = queue_draft(
@@ -265,7 +265,13 @@ def patch_care_draft(
             viewer=ctx.viewer,
             today=church_today(),
         )
-    except (CareLogInvalidError, PersonNotFoundError, ReportSubmittedError, DraftGoneError) as exc:
+    except (
+        CareLogInvalidError,
+        PersonNotFoundError,
+        ReportSubmittedError,
+        DraftGoneError,
+        ReportGoneError,
+    ) as exc:
         raise _http_error(exc) from exc
     return draft_schemas(db, ctx, [draft])[0]
 
@@ -276,14 +282,12 @@ def patch_care_draft(
     description="Remove a queued entry",
     status_code=status.HTTP_204_NO_CONTENT,
 )
-def delete_care_draft(
-    report_id: int, draft_id: int, db: MembersSessionDep, ctx: CareContextDep, member: CurrentMemberDep
-) -> Response:
-    _linked(member)
+def delete_care_draft(report_id: int, draft_id: int, db: MembersSessionDep, ctx: CareContextDep) -> Response:
+    _linked(ctx.member)
     report = _draft_report_or_404(db, report_id, ctx)
     try:
         delete_draft(db, report, draft_id=draft_id, user_id=ctx.claims.sub)
-    except (ReportSubmittedError, DraftGoneError) as exc:
+    except (ReportSubmittedError, DraftGoneError, ReportGoneError) as exc:
         raise _http_error(exc) from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

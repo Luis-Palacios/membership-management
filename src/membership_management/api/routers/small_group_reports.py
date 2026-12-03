@@ -930,15 +930,16 @@ def post_submit_small_group_report(
     background_tasks: BackgroundTasks,
 ) -> ReportSubmittedSchema:
     report = _report_or_404(db, report_id, scope)
-    # Care spec rule 68: queued care entries become entries as their writers, in this transaction. Their
-    # viewers are built first (queries, outside the submit's own work) from each writer's stored perms.
-    viewers = {
-        user_id: viewer_of_writer(db, user_id, member_id, perms)
-        for user_id, member_id, perms in queue_writers(db, report.id)
-    }
     created_by: list[str] = []  # the author (`sub`) of each entry created
 
     def create_queued(session: Session, locked: SmallGroupReport) -> None:
+        # Care spec rule 68: queued care entries become entries as their writers, in this transaction.
+        # Their viewers are built here, after the report's lock (queue writes take it too, so the queue
+        # can't change meanwhile), from each writer's stored perms and today's scopes: local queries only.
+        viewers = {
+            user_id: viewer_of_writer(session, user_id, member_id, perms)
+            for user_id, member_id, perms in queue_writers(session, locked.id)
+        }
         entries = create_queued_entries(
             session, locked, viewers, today=church_today(), drop_unreachable=body.drop_unreachable
         )

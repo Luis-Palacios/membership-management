@@ -10,6 +10,7 @@ from datetime import date, datetime, time
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.orm import Session
 
 from membership_management.data.care.access_rules import CareLogViewer
@@ -35,7 +36,11 @@ from membership_management.data.guests.models import Guest
 from membership_management.data.members.models import Member
 from membership_management.data.small_groups.models import ReportStatus, SmallGroupReport
 from membership_management.data.small_groups.results import DraftViewer, PersonKey, person_key
-from membership_management.data.small_groups.services import can_see_draft, get_led_small_group_ids
+from membership_management.data.small_groups.services import (
+    ReportGoneError,
+    can_see_draft,
+    get_led_small_group_ids,
+)
 
 # Rule 66: how many entries one writer may queue on one report.
 MAX_QUEUED_PER_WRITER = 20
@@ -65,7 +70,7 @@ class QueuedEntryFailure(Exception):  # noqa: N818  (reads as the 422 it becomes
 
     `reason` is the inner code: a `CareLogInvalidError` code, `people` (gone or out of scope), `link` (the
     writer's account no longer belongs to their member), `not_visible` (the writer can no longer see the
-    draft) or `retry` (queued while submitting). `droppable`: the writer can no longer fix it themselves
+    draft). `droppable`: the writer can no longer fix it themselves
     (`link`, `not_visible`, `people` for a person out of their reach), so the submitter may submit without
     it."""
 
@@ -141,7 +146,10 @@ def row_of(draft: ReportCareDraft) -> PersonKey:
 
 def lock_draft_report(session: Session, report: SmallGroupReport) -> None:
     """Lock the report's row (the submit takes the same lock) and refuse once it isn't a draft."""
-    session.refresh(report, attribute_names=["status"], with_for_update=True)
+    try:
+        session.refresh(report, attribute_names=["status"], with_for_update=True)
+    except InvalidRequestError as exc:  # deleted since it was loaded
+        raise ReportGoneError from exc
     if report.status != ReportStatus.DRAFT:
         raise ReportSubmittedError
 
@@ -274,9 +282,11 @@ def create_queued_entries(
     """Rule 68, inside the submit's transaction (no commit here): lock the report's queue, build every
     entry as its writer (their viewer, today's scopes), and only when all are valid add them and delete the
     queue. The row's person is the source as it was queued (`_apply_source` through `build_entry`), even
-    if they've left the roster since. A failure raises `QueuedEntryFailure` (one the writer can't fix, see
-    `QueuedEntryFailure.droppable`, goes first) and nothing was added by then. With `drop_unreachable` the
-    droppable ones are deleted instead and the rest is created; a non-droppable failure still raises."""
+    if they've left the roster since. A failure raises `QueuedEntryFailure` and nothing was added by then;
+    one that dropping won't resolve (not `droppable`) is raised first. With `drop_unreachable` the
+    droppable ones are deleted instead and the rest is created; a non-droppable failure still raises.
+    `viewers` has every writer in the queue (the caller builds it after the report's lock, which queue
+    writes also take)."""
     drafts: Sequence[ReportCareDraft] = list(
         session.scalars(
             select(ReportCareDraft)
@@ -287,15 +297,12 @@ def create_queued_entries(
     )
     entries: list[CareLogEntry] = []
     failures: list[QueuedEntryFailure] = []
-    droppable_ids: set[int] = set()
     for draft in drafts:
         try:
             entries.append(_entry_of(session, report, draft, viewers, today))
         except QueuedEntryFailure as failure:
             failures.append(failure)
-            if failure.droppable:
-                droppable_ids.add(draft.id)
-    # A failure the writer can't fix by editing is reported first, so the dialog never offers to drop
+    # A failure that dropping won't resolve is reported first, so the dialog never offers to drop
     # entries when that wouldn't let the submit through.
     blocking = [f for f in failures if not f.droppable]
     if blocking:
@@ -320,9 +327,7 @@ def _entry_of(
     passed is still created (it becomes past due, *Record how it went*): that check is for queuing."""
     writer = session.get(Member, draft.author_member_id)
     writer_name = writer.name if writer is not None else ""
-    viewer = viewers.get(draft.author_user_id)
-    if viewer is None:
-        raise _failure(session, draft, "retry", "A new entry was queued while submitting.", writer_name)
+    viewer = viewers[draft.author_user_id]
     if writer is None or writer.user_id != draft.author_user_id:
         raise _failure(
             session,
