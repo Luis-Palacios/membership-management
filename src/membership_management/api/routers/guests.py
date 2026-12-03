@@ -13,7 +13,7 @@ from membership_management.api.access import (
     sees_all_observations,
 )
 from membership_management.api.care_access import CareContextDep
-from membership_management.api.church_time import church_today
+from membership_management.api.church_time import church_date, church_today
 from membership_management.api.coded_errors import CodedHTTPError
 from membership_management.api.current_member import CurrentMemberDep
 from membership_management.api.dependencies import MembersSessionDep
@@ -294,6 +294,7 @@ def get_guest_timeline_route(
         latest=params.latest,
         care_viewer=care.viewer,
         today=church_today(),
+        care_date=church_date,
     )
     person = PersonSchema(type="guest", id=guest.id, name=guest.name)
     return timeline_schema(db, claims, person, timeline, member_scope, scope, care)

@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
-from membership_management.data.care.models import CareLogEntry
+from membership_management.data.care.models import CareLogEntry, CareStatus, CareVisibility
 from membership_management.data.guests.models import GuestInactiveReason, GuestStatus
 from membership_management.data.members.models import MemberInactiveReason, MemberStatus
 from membership_management.data.small_groups.models import (
@@ -738,8 +738,27 @@ class TimelineCareLogEntry(NamedTuple):
     entry: CareLogEntry
 
 
+class TimelineCare(NamedTuple):
+    """A care about the person that the caller can open (care spec rule 38)."""
+
+    id: int
+    title: str
+    status: CareStatus
+    visibility: CareVisibility
+    # (member id, name) of each owner.
+    owners: list[tuple[int, str]]
+
+
+class TimelineCareEntry(NamedTuple):
+    """A care started or closed, on the church date it happened."""
+
+    entry_date: date
+    event: Literal["started", "closed"]
+    care: TimelineCare
+
+
 # What a timeline lists: one kind per source (`timeline_services.py`).
-TimelineEntry = TimelineReportEntry | TimelineStatusEntry | TimelineCareLogEntry
+TimelineEntry = TimelineReportEntry | TimelineStatusEntry | TimelineCareLogEntry | TimelineCareEntry
 
 
 class TimelineCounts(NamedTuple):
@@ -749,6 +768,8 @@ class TimelineCounts(NamedTuple):
     follow_up: int
     # Care log entries listed (planned ones still ahead included); the four above count reports only.
     care_log: int
+    # Cares started or closed in the list.
+    care: int = 0
 
 
 class PersonTimeline(NamedTuple):

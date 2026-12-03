@@ -20,7 +20,11 @@ from membership_management.data.care.models import (
     CareLogEntry,
     CareStatus,
 )
-from membership_management.data.care.queries import care_log_visible_condition, care_visible_condition
+from membership_management.data.care.queries import (
+    care_log_visible_condition,
+    care_visible_condition,
+    linked_cares_query,
+)
 from membership_management.data.members.models import Member
 from membership_management.data.query_helpers import all_as
 from membership_management.data.small_groups.models import SmallGroup, SmallGroupMember
@@ -335,6 +339,37 @@ def _last_update(event: CareCaseEvent | None, entry: CareLogEntry | None) -> Las
             event_kind=event.kind.value,
         )
     return None
+
+
+@dataclass(frozen=True)
+class LinkedCare:
+    """A care the caller can open that is linked to a report's row, section or thread (rule 37)."""
+
+    report_id: int
+    kind: str
+    member_id: int | None
+    guest_id: int | None
+    section: str | None
+    conversation_id: int | None
+    care_id: int
+    care_title: str
+
+
+def linked_cares(session: Session, viewer: CareLogViewer, report_ids: list[int]) -> list[LinkedCare]:
+    """Which cares are linked to these reports, only those the caller can open (nothing otherwise)."""
+    return [
+        LinkedCare(
+            report_id=row.report_id,
+            kind=row.CareCaseLink.source_kind.value,
+            member_id=row.CareCaseLink.source_member_id,
+            guest_id=row.CareCaseLink.source_guest_id,
+            section=str(row.CareCaseLink.source_section) if row.CareCaseLink.source_section else None,
+            conversation_id=row.CareCaseLink.source_conversation_id,
+            care_id=row.care_id,
+            care_title=row.care_title,
+        )
+        for row in session.execute(linked_cares_query(viewer, report_ids))
+    ]
 
 
 def read_marks(session: Session, care_ids: list[int], user_id: str) -> dict[int, datetime]:

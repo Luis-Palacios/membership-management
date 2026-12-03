@@ -17,7 +17,10 @@ from membership_management.api.schemas.person import PersonSchema
 from membership_management.api.schemas.person_timeline import (
     PersonTimelineSchema,
     TimelineAttendanceSchema,
+    TimelineCareEntrySchema,
     TimelineCareLogEntrySchema,
+    TimelineCareOwnerSchema,
+    TimelineCareSchema,
     TimelineChangedBySchema,
     TimelineCountsSchema,
     TimelineEntrySchema,
@@ -32,6 +35,7 @@ from membership_management.api.schemas.person_timeline import (
 from membership_management.data.small_groups.results import (
     PersonKey,
     PersonTimeline,
+    TimelineCareEntry,
     TimelineCareLogEntry,
     TimelineEntry,
     TimelineGroup,
@@ -151,6 +155,18 @@ def timeline_schema(
             return TimelineReportEntrySchema(date=entry.entry_date, report=row_schema(entry.row))
         if isinstance(entry, TimelineCareLogEntry):
             return TimelineCareLogEntrySchema(date=entry.entry_date, entry=next(care_schemas))
+        if isinstance(entry, TimelineCareEntry):
+            return TimelineCareEntrySchema(
+                date=entry.entry_date,
+                event=entry.event,
+                care=TimelineCareSchema(
+                    id=entry.care.id,
+                    title=entry.care.title,
+                    status=entry.care.status,
+                    visibility=entry.care.visibility,
+                    owners=[TimelineCareOwnerSchema(member_id=i, name=n) for i, n in entry.care.owners],
+                ),
+            )
         return _status_entry(entry)
 
     return PersonTimelineSchema(
@@ -165,6 +181,7 @@ def timeline_schema(
             praise=timeline.counts.praise,
             follow_up=timeline.counts.follow_up,
             care_log=timeline.counts.care_log,
+            care=timeline.counts.care,
         ),
         entries=[entry_schema(entry) for entry in timeline.entries],
     )

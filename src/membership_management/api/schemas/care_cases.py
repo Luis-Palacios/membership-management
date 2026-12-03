@@ -188,6 +188,33 @@ class CareRefSchema(CamelModel):
     title: str
 
 
+class CareLinkedAttendanceSchema(CamelModel):
+    type: Literal["attendance"] = "attendance"
+    member_id: int | None
+    guest_id: int | None
+
+
+class CareLinkedSectionSchema(CamelModel):
+    type: Literal["section"] = "section"
+    section: ReportSection
+
+
+class CareLinkedConversationSchema(CamelModel):
+    type: Literal["conversation"] = "conversation"
+    conversation_id: int
+
+
+class CareLinkedSchema(CamelModel):
+    """A care linked to a row, section or thread of a report (rule 37), for the cares the caller can open."""
+
+    report_id: int
+    anchor: Annotated[
+        CareLinkedAttendanceSchema | CareLinkedSectionSchema | CareLinkedConversationSchema,
+        Field(discriminator="type"),
+    ]
+    care_case: CareRefSchema
+
+
 class CareRowPersonSchema(CamelModel):
     member_id: int | None
     guest_id: int | None

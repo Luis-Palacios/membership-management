@@ -1,14 +1,17 @@
 import calendar
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import NamedTuple
 
 from sqlalchemy.orm import Session
 
 from membership_management.data.care.access_rules import CareLogViewer
+from membership_management.data.care.case_services import care_query
+from membership_management.data.care.models import CareCase
 from membership_management.data.care.queries import (
+    person_timeline_care_ids_query,
     person_timeline_care_log_query,
     person_timeline_earliest_care_log_query,
 )
@@ -24,6 +27,8 @@ from membership_management.data.small_groups.results import (
     ReportItemView,
     TaggedPersonRow,
     TimelineAttendance,
+    TimelineCare,
+    TimelineCareEntry,
     TimelineCareLogEntry,
     TimelineCounts,
     TimelineEntry,
@@ -125,6 +130,8 @@ class _TimelineRequest:
     # Who sees care log entries (care spec rule 8) and today, for the plans still ahead.
     care_viewer: CareLogViewer
     today: date
+    # The church date of a moment (the API's `church_date`), for the cares' dates.
+    care_date: Callable[[datetime], date]
 
 
 class _SourceResult(NamedTuple):
@@ -231,10 +238,42 @@ def _care_log_source(session: Session, request: _TimelineRequest) -> _SourceResu
     return _SourceResult(entries, earliest, [])
 
 
+def _care_source(session: Session, request: _TimelineRequest) -> _SourceResult:
+    """The cares about the person that the caller can open (care spec rule 38): *Care started* on the church
+    date of `created_at`, *Care closed* on that of `closed_at`. They have no group, so picking one hides
+    them; a cancelled state doesn't apply. The range applies to their date."""
+    ids = list(session.scalars(person_timeline_care_ids_query(request.care_viewer, request.person)))
+    cares = list(session.scalars(care_query().where(CareCase.id.in_(ids)))) if ids else []
+    found: list[TimelineCareEntry] = []
+    for care in cares:
+        info = TimelineCare(
+            care.id,
+            care.title,
+            care.status,
+            care.visibility,
+            [(o.member_id, o.member.name) for o in care.owners],
+        )
+        found.append(TimelineCareEntry(request.care_date(care.created_at), "started", info))
+        if care.closed_at is not None:
+            found.append(TimelineCareEntry(request.care_date(care.closed_at), "closed", info))
+    earliest = min((e.entry_date for e in found), default=None)
+    entries: list[TimelineEntry] = []
+    if request.small_group_id is None:
+        in_range = [
+            e
+            for e in found
+            if request.from_ is None or request.to is None or request.from_ <= e.entry_date <= request.to
+        ]
+        # Newest first; on a day a close goes above the start.
+        in_range.sort(key=lambda e: (e.entry_date, e.event == "closed", e.care.id), reverse=True)
+        entries = list(in_range[: request.latest] if request.latest is not None else in_range)
+    return _SourceResult(entries, earliest, [])
+
+
 # A new kind of entry is one more source here and in `TimelineEntry`. No source knows about the others.
 # The order breaks ties on a date: an earlier source's entries go above a later one's (rule 15): status
-# changes, then care log entries, then reports.
-_SOURCES = (_status_source, _care_log_source, _report_source)
+# changes, then care log entries, then cares, then reports.
+_SOURCES = (_status_source, _care_log_source, _care_source, _report_source)
 
 
 def get_person_timeline(
@@ -248,6 +287,7 @@ def get_person_timeline(
     latest: int | None,
     care_viewer: CareLogViewer,
     today: date,
+    care_date: Callable[[datetime], date],
 ) -> PersonTimeline:
     """A member's or guest's timeline as the caller may see it, merged from every source.
 
@@ -259,7 +299,7 @@ def get_person_timeline(
     if latest is None and (from_ is None or to is None):
         raise ValueError("a timeline needs `latest` or both dates; use resolve_range")
     request = _TimelineRequest(
-        person, observation_groups, from_, to, small_group_id, latest, care_viewer, today
+        person, observation_groups, from_, to, small_group_id, latest, care_viewer, today, care_date
     )
     results = [source(session, request) for source in _SOURCES]
 
@@ -276,6 +316,7 @@ def get_person_timeline(
         praise=sum(1 for i in shown_items if i.section == ReportSection.PRAISE),
         follow_up=sum(1 for i in shown_items if i.section == ReportSection.FOLLOW_UP),
         care_log=sum(1 for entry in entries if isinstance(entry, TimelineCareLogEntry)),
+        care=sum(1 for entry in entries if isinstance(entry, TimelineCareEntry)),
     )
     return PersonTimeline(
         from_,

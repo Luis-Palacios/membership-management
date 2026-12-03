@@ -19,6 +19,7 @@ from sqlalchemy.orm import InstrumentedAttribute
 from membership_management.data.care.access_rules import CareLogViewer
 from membership_management.data.care.models import (
     CareCase,
+    CareCaseLink,
     CareCaseOwner,
     CareCasePerson,
     CareLogEntry,
@@ -373,6 +374,35 @@ def person_timeline_care_log_query(
         ahead = and_(CareLogEntry.status == CareLogStatus.PLANNED, CareLogEntry.occurred_on > today)
         query = query.where(or_(CareLogEntry.occurred_on.between(from_, to), ahead))
     return query
+
+
+def person_timeline_care_ids_query(viewer: CareLogViewer, person: PersonKey) -> Select:
+    """The cares about the person that the caller can open (rule 38). The dates and the range are the
+    service's: they are church dates of `created_at` and `closed_at`."""
+    kind, person_id = person
+    column = CareCasePerson.member_id if kind == "member" else CareCasePerson.guest_id
+    return select(CareCase.id).where(
+        care_visible_condition(viewer),
+        exists().where(CareCasePerson.care_case_id == CareCase.id, column == person_id),
+    )
+
+
+def linked_cares_query(viewer: CareLogViewer, report_ids: Collection[int]) -> Select:
+    """Rule 37: the links of the cares the caller can open to these reports (the row or section of the
+    report, or one of its threads): link, care id and title, and the report each is about."""
+    report_id = func.coalesce(CareCaseLink.source_report_id, ReportConversation.report_id)
+    return (
+        select(
+            CareCaseLink,
+            CareCase.id.label("care_id"),
+            CareCase.title.label("care_title"),
+            report_id.label("report_id"),
+        )
+        .join(CareCase, CareCase.id == CareCaseLink.care_case_id)
+        .outerjoin(ReportConversation, ReportConversation.id == CareCaseLink.source_conversation_id)
+        .where(report_id.in_(report_ids), care_visible_condition(viewer))
+        .order_by(report_id, CareCaseLink.id)
+    )
 
 
 def person_timeline_earliest_care_log_query(viewer: CareLogViewer, person: PersonKey) -> Select:

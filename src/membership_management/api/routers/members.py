@@ -235,6 +235,7 @@ def get_member_timeline_route(
         latest=params.latest,
         care_viewer=care.viewer,
         today=church_today(),
+        care_date=church_date,
     )
     person = PersonSchema(type="member", id=member.id, name=member.name)
     return timeline_schema(db, claims, person, timeline, scope, guest_scope, care)

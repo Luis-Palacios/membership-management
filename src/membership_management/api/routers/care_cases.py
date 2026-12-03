@@ -25,6 +25,10 @@ from membership_management.api.schemas.care_cases import (
     CareCountsSchema,
     CareLastUpdateSchema,
     CareLinkBodySchema,
+    CareLinkedAttendanceSchema,
+    CareLinkedConversationSchema,
+    CareLinkedSchema,
+    CareLinkedSectionSchema,
     CareMovePreviewSchema,
     CareOwnerBodySchema,
     CareOwnerChangeSchema,
@@ -44,6 +48,7 @@ from membership_management.data.care.case_lists import (
     care_counts,
     care_rows,
     group_exists,
+    linked_cares,
     list_care_ids,
     prayer_summaries,
     read_marks,
@@ -80,7 +85,10 @@ from membership_management.data.care.services import (
     resolve_source,
 )
 from membership_management.data.members.models import Member
+from membership_management.data.small_groups.models import ReportSection
 from membership_management.data.small_groups.results import PersonKey
+
+MAX_LINKED_REPORTS = 100
 
 router = APIRouter(
     prefix="/care-cases",
@@ -373,6 +381,47 @@ def get_prayer_summaries(db: MembersSessionDep, ctx: CareContextDep) -> list[Car
         )
         for summary in prayer_summaries(db, ctx.viewer)
     ]
+
+
+@router.get(
+    "/linked",
+    name="care_linked",
+    description=(
+        "Which cares are linked to these reports' rows, sections and threads (`reportIds=1,2,3`, at most "
+        "100): only cares the caller can open"
+    ),
+    dependencies=[_can_view],
+)
+def get_linked(
+    db: MembersSessionDep,
+    ctx: CareContextDep,
+    report_ids: Annotated[str, Query(alias="reportIds", max_length=1000)] = "",
+) -> list[CareLinkedSchema]:
+    try:
+        ids = [int(part) for part in report_ids.split(",") if part.strip()]
+    except ValueError:
+        ids = []
+    if not ids or len(ids) > MAX_LINKED_REPORTS:
+        raise CodedHTTPError(422, "Send between 1 and 100 report ids, separated by commas.", "report_ids")
+    results: list[CareLinkedSchema] = []
+    for linked in linked_cares(db, ctx.viewer, list(dict.fromkeys(ids))):
+        anchor: CareLinkedAttendanceSchema | CareLinkedSectionSchema | CareLinkedConversationSchema
+        if linked.kind == "attendance":
+            anchor = CareLinkedAttendanceSchema(member_id=linked.member_id, guest_id=linked.guest_id)
+        elif linked.kind == "section" and linked.section is not None:
+            anchor = CareLinkedSectionSchema(section=ReportSection(linked.section))
+        elif linked.conversation_id is not None:
+            anchor = CareLinkedConversationSchema(conversation_id=linked.conversation_id)
+        else:  # pragma: no cover - a link row always has its anchor while its report exists
+            continue
+        results.append(
+            CareLinkedSchema(
+                report_id=linked.report_id,
+                anchor=anchor,
+                care_case=CareRefSchema(id=linked.care_id, title=linked.care_title),
+            )
+        )
+    return results
 
 
 @router.get(

@@ -11,6 +11,7 @@ from membership_management.data.care.models import (
     CareLogSourceKind,
     CareLogStatus,
     CareLogVisibility,
+    CareStatus,
 )
 from membership_management.data.small_groups.models import ReportSection
 
@@ -143,6 +144,14 @@ class CareLogNoteBodySchema(CamelModel):
     text: str
 
 
+class CareLogCareSchema(CamelModel):
+    """The care an entry sits in, shown only to someone who can open that care (Part 2 decisions 3)."""
+
+    id: int
+    title: str
+    status: CareStatus
+
+
 class CareLogEntrySchema(CamelModel):
     id: int
     kind: CareLogKind
@@ -173,6 +182,8 @@ class CareLogEntrySchema(CamelModel):
     can_add_note: bool
     edited_at: datetime | None
     created_at: datetime
+    # Null outside a care, and inside one the caller can't open (a participant sees the entry alone).
+    care_case: CareLogCareSchema | None = None
 
 
 class CareLogCreatedSchema(CareLogEntrySchema):

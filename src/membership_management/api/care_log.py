@@ -4,6 +4,7 @@ person timeline."""
 from collections.abc import Sequence
 from datetime import datetime
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from membership_management.api.access import viewable_people
@@ -11,6 +12,7 @@ from membership_management.api.care_access import CareContext
 from membership_management.api.jwt_auth import has_permission
 from membership_management.api.schemas.care_log import (
     CareLogAuthorSchema,
+    CareLogCareSchema,
     CareLogEntrySchema,
     CareLogNoteSchema,
     CareLogParticipantSchema,
@@ -21,12 +23,14 @@ from membership_management.api.schemas.care_log import (
     MeetingModeValue,
 )
 from membership_management.data.care.models import (
+    CareCase,
     CareLogEntry,
     CareLogEntryPerson,
     CareLogSourceKind,
     CareLogStatus,
     MeetingMode,
 )
+from membership_management.data.care.queries import care_visible_condition
 from membership_management.data.care.results import SourceInput, SourceRef
 from membership_management.data.care.services import (
     CareLogInvalidError,
@@ -129,6 +133,20 @@ def entry_schemas(
     # Only done entries take notes (rule 59): *Coming up* (all plans) asks for none.
     notes = notes_for_entries(db, [entry.id for entry in entries if entry.status == CareLogStatus.DONE])
     member_id = ctx.member.id if ctx.member is not None else None
+    # One query: the cares among these entries that the caller can open (rule 18).
+    care_ids = {entry.care_case_id for entry in entries if entry.care_case_id is not None}
+    cares = (
+        {
+            row.id: CareLogCareSchema(id=row.id, title=row.title, status=row.status)
+            for row in db.execute(
+                select(CareCase.id, CareCase.title, CareCase.status).where(
+                    CareCase.id.in_(care_ids), care_visible_condition(ctx.viewer)
+                )
+            )
+        }
+        if care_ids
+        else {}
+    )
     schemas: list[CareLogEntrySchema] = []
     for entry in entries:
         mine = entry.author_user_id == ctx.claims.sub
@@ -184,6 +202,7 @@ def entry_schemas(
                 ),
                 edited_at=entry.edited_at,
                 created_at=entry.created_at,
+                care_case=cares.get(entry.care_case_id) if entry.care_case_id is not None else None,
             )
         )
     return schemas

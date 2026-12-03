@@ -7,6 +7,7 @@ from membership_management.api.schemas.base import CamelModel
 from membership_management.api.schemas.care_log import CareLogEntrySchema
 from membership_management.api.schemas.person import PersonSchema
 from membership_management.api.schemas.small_group_reports import SegmentSchema
+from membership_management.data.care.models import CareStatus, CareVisibility
 from membership_management.data.guests.models import GuestInactiveReason, GuestStatus
 from membership_management.data.members.models import MemberInactiveReason, MemberStatus
 from membership_management.data.small_groups.models import GroupAudience, ReportSection, SmallGroupRole
@@ -59,6 +60,8 @@ class TimelineCountsSchema(CamelModel):
     follow_up: int
     # Care log entries listed, planned ones still ahead included. The four above count reports only.
     care_log: int
+    # Cares started or closed that the caller can open.
+    care: int
 
 
 class TimelineReportEntrySchema(CamelModel):
@@ -94,9 +97,34 @@ class TimelineCareLogEntrySchema(CamelModel):
     entry: CareLogEntrySchema
 
 
+class TimelineCareOwnerSchema(CamelModel):
+    member_id: int
+    name: str
+
+
+class TimelineCareSchema(CamelModel):
+    id: int
+    title: str
+    status: CareStatus
+    visibility: CareVisibility
+    owners: list[TimelineCareOwnerSchema]
+
+
+class TimelineCareEntrySchema(CamelModel):
+    """A care about the person that the caller can open (care spec rule 38), started or closed on `date`."""
+
+    kind: Literal["care"] = "care"
+    date: date
+    event: Literal["started", "closed"]
+    care: TimelineCareSchema
+
+
 # staff-app skips a `kind` it doesn't know, so a new source can ship before the UI draws it (rule 15).
 TimelineEntrySchema = Annotated[
-    TimelineReportEntrySchema | TimelineStatusEntrySchema | TimelineCareLogEntrySchema,
+    TimelineReportEntrySchema
+    | TimelineStatusEntrySchema
+    | TimelineCareLogEntrySchema
+    | TimelineCareEntrySchema,
     Field(discriminator="kind"),
 ]
 
