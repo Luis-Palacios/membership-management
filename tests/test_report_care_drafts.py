@@ -9,6 +9,7 @@ from care_db_support import CareDbTestCase
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, func, select
 
+from membership_management.api import rate_limit as rate_limit_module
 from membership_management.api.church_time import church_today
 from membership_management.api.dependencies import get_members_db
 from membership_management.api.jwt_auth import AuthClaims, get_current_claims
@@ -80,6 +81,7 @@ class _Base(CareDbTestCase):
         app.dependency_overrides[get_members_db] = lambda: self.db
         app.dependency_overrides[get_current_claims] = lambda: self.claims
         self.client = TestClient(app)
+        rate_limit_module._storage.reset()  # the submit is limited to 20 a minute per user
 
     def tearDown(self) -> None:
         app.dependency_overrides.clear()
@@ -108,11 +110,22 @@ class _Base(CareDbTestCase):
     def queue(self, **changes: object) -> Response:
         return self.client.post(self.url, json=self.body(**changes))
 
-    def submit(self) -> Response:
+    def submit(self, *, drop: bool | None = None) -> Response:
         self.db.refresh(self.report)
-        return self.client.post(
-            f"/small-group-reports/{self.report.id}/submit", json={"version": self.report.version}
-        )
+        body: dict[str, object] = {"version": self.report.version}
+        if drop is not None:
+            body["dropUnreachable"] = drop
+        return self.client.post(f"/small-group-reports/{self.report.id}/submit", json=body)
+
+    def edit_payload(self, draft_id: int, **changes: object) -> None:
+        draft = self.db.get(ReportCareDraft, draft_id)
+        if draft is None:
+            raise AssertionError("the draft should exist")
+        draft.payload = {**draft.payload, **changes}
+        self.db.commit()
+
+    def count(self, model: type) -> int:
+        return self.db.scalar(select(func.count()).select_from(model)) or 0
 
 
 class QueueRouteTest(_Base):
@@ -254,18 +267,16 @@ class SubmitTest(_Base):
         self.assertNotIn("careEntriesCreated", detail.json())
 
     def test_submit_without_queued_entries_reports_zero(self) -> None:
-        self.assertEqual(0, self.submit().json()["careEntriesCreated"])
+        response = self.submit()
+        self.assertEqual(200, response.status_code, response.text)
+        self.assertEqual(0, response.json()["careEntriesCreated"])
 
     def test_one_bad_entry_stops_the_submit_and_keeps_the_queue(self) -> None:
         good = self.queue().json()
         self.as_(self.cora)
         bad = self.queue(row={"memberId": self.ana.id}, people=[{"memberId": self.ana.id}]).json()
-        # It was fine when queued; by the submit its day has passed (any inner code would do).
-        draft = self.db.get(ReportCareDraft, bad["id"])
-        if draft is None:
-            raise AssertionError("the draft should exist")
-        draft.payload = {**draft.payload, "occurredOn": (church_today() - timedelta(days=2)).isoformat()}
-        self.db.commit()
+        # It was fine when queued; by the submit it has no text, which is a done entry's (any code would do).
+        self.edit_payload(bad["id"], status="done", text=None, occurredOn=MEETING.isoformat())
         self.as_(self.lena)
 
         response = self.submit()
@@ -275,7 +286,8 @@ class SubmitTest(_Base):
         self.assertEqual(bad["id"], body["draftId"])
         self.assertEqual({"memberId": self.cora.id, "name": "Cora Coleader"}, body["writer"])
         self.assertEqual({"memberId": self.ana.id, "name": "Ana Attends"}, body["person"])
-        self.assertEqual("date", body["reason"])
+        self.assertEqual("text", body["reason"])
+        self.assertFalse(body["droppable"])
         self.assertIn("detail", body)
 
         self.db.expire_all()
@@ -283,6 +295,89 @@ class SubmitTest(_Base):
         self.assertEqual(0, self.db.scalar(select(func.count()).select_from(CareLogEntry)))
         self.assertEqual(2, self.db.scalar(select(func.count()).select_from(ReportCareDraft)))
         self.assertIn(good["id"], set(self.db.scalars(select(ReportCareDraft.id))))
+
+    def test_a_plan_whose_day_has_passed_is_still_created(self) -> None:
+        past = (church_today() - timedelta(days=2)).isoformat()
+        # Queuing and editing still refuse a past plan.
+        self.assertEqual("date", self.queue(occurredOn=past).json().get("code"))
+        draft = self.queue().json()
+        patch = {k: v for k, v in self.body(occurredOn=past).items() if k != "row"}
+        self.assertEqual("date", self.client.patch(f"{self.url}/{draft['id']}", json=patch).json()["code"])
+        self.edit_payload(draft["id"], occurredOn=past)
+        response = self.submit()
+        self.assertEqual(200, response.status_code, response.text)
+        entry = self.db.scalars(select(CareLogEntry)).one()
+        self.assertEqual(CareLogStatus.PLANNED, entry.status)
+        self.assertEqual(church_today() - timedelta(days=2), entry.occurred_on)
+
+    def coleader_draft(self) -> int:
+        self.as_(self.cora)
+        draft_id = self.queue(row={"memberId": self.ana.id}, people=[{"memberId": self.ana.id}]).json()["id"]
+        self.as_(self.lena)
+        return draft_id
+
+    def assert_droppable_then_dropped(self, reason: str, draft_id: int) -> None:
+        refused = self.submit()
+        self.assertEqual(422, refused.status_code, refused.text)
+        self.assertEqual("care_draft", refused.json()["code"])
+        self.assertEqual(reason, refused.json()["reason"])
+        self.assertTrue(refused.json()["droppable"])
+        self.assertEqual(draft_id, refused.json()["draftId"])
+        self.assertEqual(0, self.count(CareLogEntry))
+        self.assertEqual(2, self.count(ReportCareDraft))
+        # `dropUnreachable: false` is the default.
+        self.assertEqual(422, self.submit(drop=False).status_code)
+
+        dropped = self.submit(drop=True)
+        self.assertEqual(200, dropped.status_code, dropped.text)
+        self.assertEqual(1, dropped.json()["careEntriesCreated"])
+        self.assertEqual(["user-lena"], [e.author_user_id for e in self.db.scalars(select(CareLogEntry))])
+        self.assertEqual(0, self.count(ReportCareDraft))
+
+    def test_an_entry_whose_writer_is_no_longer_linked_can_be_dropped(self) -> None:
+        self.queue()
+        cora_draft = self.coleader_draft()
+        self.cora.user_id = None
+        self.db.commit()
+        self.assert_droppable_then_dropped("link", cora_draft)
+
+    def test_an_entry_whose_writer_can_no_longer_see_the_draft_can_be_dropped(self) -> None:
+        self.queue()
+        cora_draft = self.coleader_draft()
+        membership = self.db.scalars(
+            select(SmallGroupMember).where(SmallGroupMember.member_id == self.cora.id)
+        ).one()
+        membership.left_at = date(2026, 11, 20)  # after the meeting, so the attendance still matches
+        self.db.commit()
+        self.assert_droppable_then_dropped("not_visible", cora_draft)
+
+    def test_an_entry_about_someone_the_writer_no_longer_reaches_can_be_dropped(self) -> None:
+        self.queue()
+        cora_draft = self.coleader_draft()
+        draft = self.db.get(ReportCareDraft, cora_draft)
+        if draft is None:
+            raise AssertionError("the draft should exist")
+        draft.author_perms = {}
+        self.db.commit()
+        self.assert_droppable_then_dropped("people", cora_draft)
+
+    def test_a_failure_that_cannot_be_dropped_is_reported_first_and_still_fails(self) -> None:
+        self.queue()
+        bad = self.queue(kind="message", text="Hi").json()["id"]
+        self.edit_payload(bad, status="done", text=None, occurredOn=MEETING.isoformat())
+        cora_draft = self.coleader_draft()
+        self.cora.user_id = None
+        self.db.commit()
+        for drop in (None, True):
+            response = self.submit(drop=drop)
+            self.assertEqual(422, response.status_code, response.text)
+            body = response.json()
+            self.assertEqual(bad, body["draftId"])
+            self.assertEqual("text", body["reason"])
+            self.assertFalse(body["droppable"])
+        self.assertEqual(3, self.count(ReportCareDraft))
+        self.assertIn(cora_draft, set(self.db.scalars(select(ReportCareDraft.id))))
+        self.assertEqual(0, self.count(CareLogEntry))
 
     def test_a_person_who_left_the_roster_is_still_a_valid_source(self) -> None:
         # With `members: all` the person stays in the writer's reach after leaving the group.

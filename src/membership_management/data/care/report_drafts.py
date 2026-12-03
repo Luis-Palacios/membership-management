@@ -34,7 +34,8 @@ from membership_management.data.care.services import (
 from membership_management.data.guests.models import Guest
 from membership_management.data.members.models import Member
 from membership_management.data.small_groups.models import ReportStatus, SmallGroupReport
-from membership_management.data.small_groups.results import PersonKey, person_key
+from membership_management.data.small_groups.results import DraftViewer, PersonKey, person_key
+from membership_management.data.small_groups.services import can_see_draft, get_led_small_group_ids
 
 # Rule 66: how many entries one writer may queue on one report.
 MAX_QUEUED_PER_WRITER = 20
@@ -45,6 +46,10 @@ _MODE_FROM_API = {value: mode for mode, value in _MODE_TO_API.items()}
 
 class ReportSubmittedError(Exception):
     """The report is no longer a draft: its queue is gone and takes no writes (409 `submitted`)."""
+
+
+class DraftGoneError(Exception):
+    """The writer's queued entry isn't there (deleted meanwhile): a 404."""
 
 
 class RowNotOnReportError(Exception):
@@ -59,7 +64,10 @@ class QueuedEntryFailure(Exception):  # noqa: N818  (reads as the 422 it becomes
     """One queued entry that can't become an entry at submit: nothing is submitted (422 `care_draft`).
 
     `reason` is the inner code: a `CareLogInvalidError` code, `people` (gone or out of scope), `link` (the
-    writer's account no longer belongs to their member) or `retry` (queued while submitting)."""
+    writer's account no longer belongs to their member), `not_visible` (the writer can no longer see the
+    draft) or `retry` (queued while submitting). `droppable`: the writer can no longer fix it themselves
+    (`link`, `not_visible`, `people` for a person out of their reach), so the submitter may submit without
+    it."""
 
     def __init__(
         self,
@@ -71,8 +79,10 @@ class QueuedEntryFailure(Exception):  # noqa: N818  (reads as the 422 it becomes
         person_name: str,
         reason: str,
         detail: str,
+        droppable: bool = False,
     ) -> None:
         super().__init__(detail)
+        self.droppable = droppable
         self.draft_id = draft_id
         self.writer_member_id = writer_member_id
         self.writer_name = writer_name
@@ -182,19 +192,27 @@ def queue_draft(
     member_id: int,
     perms: dict[str, list[str]],
     fields: CareLogFields,
-    row: PersonKey,
-    draft: ReportCareDraft | None,
+    row: PersonKey | None,
+    draft_id: int | None,
     viewer: CareLogViewer,
     today: date,
 ) -> ReportCareDraft:
-    """Create (`draft` None) or replace a queued entry, validated as `POST /care-log` validates and
-    committed. Raises `ReportSubmittedError`, `CareLogInvalidError`, `PersonNotFoundError`,
-    `RowNotOnReportError` or `TooManyQueuedError`."""
+    """Create (`draft_id` None, with its `row`) or replace the writer's queued entry `draft_id`, validated
+    as `POST /care-log` validates and committed. The entry is loaded under the report's lock, so one deleted
+    meanwhile is `DraftGoneError`. Raises `ReportSubmittedError`, `CareLogInvalidError`,
+    `PersonNotFoundError`, `RowNotOnReportError`, `TooManyQueuedError` or `DraftGoneError`."""
     lock_draft_report(session, report)
+    draft: ReportCareDraft | None = None
+    if draft_id is not None:
+        draft = queued_one(session, report.id, draft_id, user_id)
+        if draft is None:
+            raise DraftGoneError
     fields = validate_fields(fields, today=today, previous=None)
     check_people(session, viewer, fields.people)
     check_participants(session, fields.participants)
     if draft is None:
+        if row is None:
+            raise RowNotOnReportError
         check_row(report, row)
         if len(queued_by(session, report.id, user_id)) >= MAX_QUEUED_PER_WRITER:
             raise TooManyQueuedError
@@ -213,14 +231,23 @@ def queue_draft(
     return draft
 
 
-def delete_draft(session: Session, report: SmallGroupReport, draft: ReportCareDraft) -> None:
+def delete_draft(session: Session, report: SmallGroupReport, *, draft_id: int, user_id: str) -> None:
     lock_draft_report(session, report)
+    draft = queued_one(session, report.id, draft_id, user_id)
+    if draft is None:
+        raise DraftGoneError
     session.delete(draft)
     session.commit()
 
 
 def _failure(
-    session: Session, draft: ReportCareDraft, reason: str, detail: str, writer_name: str
+    session: Session,
+    draft: ReportCareDraft,
+    reason: str,
+    detail: str,
+    writer_name: str,
+    *,
+    droppable: bool = False,
 ) -> QueuedEntryFailure:
     person = row_of(draft)
     owner = session.get(Member, person[1]) if person[0] == "member" else session.get(Guest, person[1])
@@ -232,6 +259,7 @@ def _failure(
         person_name=owner.name if owner is not None else "",
         reason=reason,
         detail=detail,
+        droppable=droppable,
     )
 
 
@@ -241,12 +269,14 @@ def create_queued_entries(
     viewers: Mapping[str, CareLogViewer],
     *,
     today: date,
+    drop_unreachable: bool = False,
 ) -> list[CareLogEntry]:
     """Rule 68, inside the submit's transaction (no commit here): lock the report's queue, build every
     entry as its writer (their viewer, today's scopes), and only when all are valid add them and delete the
     queue. The row's person is the source as it was queued (`_apply_source` through `build_entry`), even
-    if they've left the roster since. The first failing entry raises `QueuedEntryFailure`; nothing was
-    added by then."""
+    if they've left the roster since. A failure raises `QueuedEntryFailure` (one the writer can't fix, see
+    `QueuedEntryFailure.droppable`, goes first) and nothing was added by then. With `drop_unreachable` the
+    droppable ones are deleted instead and the rest is created; a non-droppable failure still raises."""
     drafts: Sequence[ReportCareDraft] = list(
         session.scalars(
             select(ReportCareDraft)
@@ -256,44 +286,82 @@ def create_queued_entries(
         )
     )
     entries: list[CareLogEntry] = []
+    failures: list[QueuedEntryFailure] = []
+    droppable_ids: set[int] = set()
     for draft in drafts:
-        writer = session.get(Member, draft.author_member_id)
-        writer_name = writer.name if writer is not None else ""
-        viewer = viewers.get(draft.author_user_id)
-        if viewer is None:
-            raise _failure(session, draft, "retry", "A new entry was queued while submitting.", writer_name)
-        if writer is None or writer.user_id != draft.author_user_id:
-            raise _failure(
-                session,
-                draft,
-                "link",
-                "The writer's account is no longer linked to their member.",
-                writer_name,
-            )
         try:
-            fields = validate_fields(fields_of_payload(draft.payload), today=today, previous=None)
-            check_people(session, viewer, fields.people)
-            check_participants(session, fields.participants)
-        except CareLogInvalidError as exc:
-            raise _failure(session, draft, exc.code, exc.message, writer_name) from exc
-        except PersonNotFoundError as exc:
-            raise _failure(
-                session,
-                draft,
-                "people",
-                "The writer can no longer log care about someone on it.",
-                writer_name,
-            ) from exc
-        entries.append(
-            build_entry(
-                fields,
-                author_user_id=draft.author_user_id,
-                author_member_id=draft.author_member_id,
-                source=SourceInput(CareLogSourceKind.ATTENDANCE, report_id=report.id, person=row_of(draft)),
-            )
-        )
+            entries.append(_entry_of(session, report, draft, viewers, today))
+        except QueuedEntryFailure as failure:
+            failures.append(failure)
+            if failure.droppable:
+                droppable_ids.add(draft.id)
+    # A failure the writer can't fix by editing is reported first, so the dialog never offers to drop
+    # entries when that wouldn't let the submit through.
+    blocking = [f for f in failures if not f.droppable]
+    if blocking:
+        raise blocking[0]
+    if failures and not drop_unreachable:
+        raise failures[0]
     session.add_all(entries)
     for draft in drafts:
-        session.delete(draft)
+        session.delete(draft)  # the created ones become entries; the dropped ones are gone for good
     session.flush()
     return entries
+
+
+def _entry_of(
+    session: Session,
+    report: SmallGroupReport,
+    draft: ReportCareDraft,
+    viewers: Mapping[str, CareLogViewer],
+    today: date,
+) -> CareLogEntry:
+    """The entry a queued one becomes, as its writer, or a `QueuedEntryFailure`. A plan whose day has
+    passed is still created (it becomes past due, *Record how it went*): that check is for queuing."""
+    writer = session.get(Member, draft.author_member_id)
+    writer_name = writer.name if writer is not None else ""
+    viewer = viewers.get(draft.author_user_id)
+    if viewer is None:
+        raise _failure(session, draft, "retry", "A new entry was queued while submitting.", writer_name)
+    if writer is None or writer.user_id != draft.author_user_id:
+        raise _failure(
+            session,
+            draft,
+            "link",
+            "The writer's account is no longer linked to their member.",
+            writer_name,
+            droppable=True,
+        )
+    can_see = can_see_draft(report, DraftViewer(writer.id, get_led_small_group_ids(session, writer.id)))
+    if not can_see:
+        raise _failure(
+            session,
+            draft,
+            "not_visible",
+            "The writer can no longer see this draft.",
+            writer_name,
+            droppable=True,
+        )
+    try:
+        fields = validate_fields(
+            fields_of_payload(draft.payload), today=today, previous=None, allow_past_plan=True
+        )
+        check_people(session, viewer, fields.people)
+        check_participants(session, fields.participants)
+    except CareLogInvalidError as exc:
+        raise _failure(session, draft, exc.code, exc.message, writer_name) from exc
+    except PersonNotFoundError as exc:
+        raise _failure(
+            session,
+            draft,
+            "people",
+            "The writer can no longer log care about someone on it.",
+            writer_name,
+            droppable=True,
+        ) from exc
+    return build_entry(
+        fields,
+        author_user_id=draft.author_user_id,
+        author_member_id=draft.author_member_id,
+        source=SourceInput(CareLogSourceKind.ATTENDANCE, report_id=report.id, person=row_of(draft)),
+    )

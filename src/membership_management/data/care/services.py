@@ -298,10 +298,13 @@ def search_people(session: Session, viewer: CareLogViewer, text: str) -> list[Ca
 # --- Validation ---------------------------------------------------------------------------------
 
 
-def validate_fields(fields: CareLogFields, *, today: date, previous: CareLogEntry | None) -> CareLogFields:
+def validate_fields(
+    fields: CareLogFields, *, today: date, previous: CareLogEntry | None, allow_past_plan: bool = False
+) -> CareLogFields:
     """Rules 1 to 6 for an entry about to be written: returns the fields cleaned (trimmed, people and
     participants without repeats) or raises `CareLogInvalidError`. `previous` is the entry being edited:
-    an existing plan may keep a date in the past (it is waiting for *Record how it went*)."""
+    an existing plan may keep a date in the past (it is waiting for *Record how it went*); so may a queued
+    one at its report's submit (`allow_past_plan`)."""
     text = _clean(fields.text)
     heard_from = _clean(fields.heard_from)
     others = _clean(fields.others)
@@ -321,7 +324,12 @@ def validate_fields(fields: CareLogFields, *, today: date, previous: CareLogEntr
     if fields.status == CareLogStatus.DONE and fields.occurred_on > today:
         raise CareLogInvalidError("date", "Something that happened can't be in the future.")
     keeps_date = previous is not None and previous.occurred_on == fields.occurred_on
-    if fields.status == CareLogStatus.PLANNED and fields.occurred_on < today and not keeps_date:
+    if (
+        fields.status == CareLogStatus.PLANNED
+        and fields.occurred_on < today
+        and not keeps_date
+        and not allow_past_plan
+    ):
         raise CareLogInvalidError("date", "A plan can't be in the past.")
 
     if fields.status == CareLogStatus.DONE and text is None:

@@ -173,6 +173,9 @@ class ReportSubmitBodySchema(CamelModel):
     model_config = ConfigDict(extra="forbid")
 
     version: int
+    # Submit without the queued care entries whose writer can no longer fix them (care spec rule 68);
+    # false: such an entry stops the submit (422 `care_draft`, `droppable`).
+    drop_unreachable: bool = False
 
 
 def _report_kind(value: object) -> str:

@@ -27,6 +27,7 @@ from membership_management.api.schemas.care_log import (
 )
 from membership_management.data.care.models import ReportCareDraft
 from membership_management.data.care.report_drafts import (
+    DraftGoneError,
     ReportSubmittedError,
     RowNotOnReportError,
     TooManyQueuedError,
@@ -34,7 +35,6 @@ from membership_management.data.care.report_drafts import (
     fields_of_payload,
     queue_draft,
     queued_by,
-    queued_one,
     row_of,
 )
 from membership_management.data.care.results import CareLogFields
@@ -84,13 +84,6 @@ def _linked(member: Member | None) -> Member:
     return member
 
 
-def _draft_or_404(db: MembersSessionDep, report_id: int, draft_id: int, ctx: CareContext) -> ReportCareDraft:
-    draft = queued_one(db, report_id, draft_id, ctx.claims.sub)
-    if draft is None:
-        raise HTTPException(status_code=404, detail="Care draft not found.")
-    return draft
-
-
 def _person_ref(ref: CarePersonRefSchema, code: str, message: str) -> PersonKey:
     if (ref.member_id is None) == (ref.guest_id is None):
         raise CareLogInvalidError(code, message)
@@ -120,6 +113,8 @@ def _http_error(exc: Exception) -> HTTPException:
         return CodedHTTPError(422, exc.message, exc.code)
     if isinstance(exc, PersonNotFoundError):
         return HTTPException(status_code=404, detail="Person not found.")
+    if isinstance(exc, DraftGoneError):
+        return HTTPException(status_code=404, detail="Care draft not found.")
     if isinstance(exc, ReportSubmittedError):
         return CodedHTTPError(409, "This report is already submitted.", "submitted")
     if isinstance(exc, RowNotOnReportError):
@@ -227,7 +222,7 @@ def post_care_draft(
             perms=ctx.claims.perms,
             fields=_fields(body),
             row=row,
-            draft=None,
+            draft_id=None,
             viewer=ctx.viewer,
             today=church_today(),
         )
@@ -257,7 +252,6 @@ def patch_care_draft(
 ) -> ReportCareDraftSchema:
     author = _linked(member)
     report = _draft_report_or_404(db, report_id, ctx)
-    existing = _draft_or_404(db, report.id, draft_id, ctx)
     try:
         draft = queue_draft(
             db,
@@ -266,12 +260,12 @@ def patch_care_draft(
             member_id=author.id,
             perms=ctx.claims.perms,
             fields=_fields(body),
-            row=row_of(existing),
-            draft=existing,
+            row=None,
+            draft_id=draft_id,
             viewer=ctx.viewer,
             today=church_today(),
         )
-    except (CareLogInvalidError, PersonNotFoundError, ReportSubmittedError) as exc:
+    except (CareLogInvalidError, PersonNotFoundError, ReportSubmittedError, DraftGoneError) as exc:
         raise _http_error(exc) from exc
     return draft_schemas(db, ctx, [draft])[0]
 
@@ -287,10 +281,9 @@ def delete_care_draft(
 ) -> Response:
     _linked(member)
     report = _draft_report_or_404(db, report_id, ctx)
-    existing = _draft_or_404(db, report.id, draft_id, ctx)
     try:
-        delete_draft(db, report, existing)
-    except ReportSubmittedError as exc:
+        delete_draft(db, report, draft_id=draft_id, user_id=ctx.claims.sub)
+    except (ReportSubmittedError, DraftGoneError) as exc:
         raise _http_error(exc) from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

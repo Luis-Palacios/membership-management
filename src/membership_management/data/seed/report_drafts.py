@@ -3,6 +3,7 @@ from datetime import datetime, time, timedelta
 from sqlalchemy import exists, select
 
 from membership_management.data.care.models import ReportCareDraft
+from membership_management.data.members.models import Member
 from membership_management.data.seed.context import MANAGUA_TZ, SeedContext
 from membership_management.data.small_groups.models import (
     GroupAudience,
@@ -93,7 +94,8 @@ def _replace_with_draft(
 def _queue_care(ctx: SeedContext, report: SmallGroupReport) -> None:
     """Two entries queued by the draft's leader (Part 1d): a planned call on the row of the member who
     missed the most meetings in a row, and a planned message on the row of the newest member. The queue
-    only holds what `POST .../care-drafts` stores, so submitting the seeded draft creates real entries."""
+    only holds what `POST .../care-drafts` stores, so submitting the seeded draft (as the leader, whose member
+    is linked here to the made-up user `seed-user-<member id>`) creates real entries."""
     session = ctx.session
     roster = roster_on_date(session, report.small_group_id, report.meeting_date)
     members = [p for p in roster if p.member_id is not None and p.role == SmallGroupRole.MEMBER]
@@ -103,7 +105,20 @@ def _queue_care(ctx: SeedContext, report: SmallGroupReport) -> None:
     newer = max((p for p in members if p is not missed), key=lambda p: (p.joined_at, p.member_id or 0))
     leader_id = report.started_by_member_id
     leader_user = f"seed-user-{leader_id}"
-    perms = {"careLog": ["view", "create"]}
+    # The leader's member gets the made-up user the care seed uses for them, so the queue is submittable
+    # (the writer's member must be linked to `author_user_id`). Its perms are auth-server's smallGroupLeader.
+    leader = session.get(Member, leader_id)
+    if leader is not None and leader.user_id is None:
+        leader.user_id = leader_user
+        session.flush()
+    perms = {
+        "members": ["view", "search", "update"],
+        "guests": ["view", "search", "create", "update", "reactivate"],
+        "ownProfile": ["update"],
+        "smallGroups": ["view", "update", "manageMembers"],
+        "smallGroupReports": ["view", "create", "update", "delete"],
+        "careLog": ["view", "create"],
+    }
 
     def queued(person: RosterPerson, payload: dict[str, object]) -> ReportCareDraft:
         return ReportCareDraft(

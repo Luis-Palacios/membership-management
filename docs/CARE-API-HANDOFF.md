@@ -86,7 +86,8 @@ Keep the existing conventions:
 | 1d.1 Migration, models, seed (planned messages, `report_care_drafts`) | ✅ | `cdd38dd` |
 | 1d.2 Queued entries and the submit | ✅ | `8210bef` |
 | 1d.3 A report's entries | ✅ | `042d47d` |
-| 1d.4 Docs (Part 1d) | ✅ | the commit "Document Part 1d (care from the report editor)" |
+| 1d.4 Docs (Part 1d) | ✅ | `ae390a0` |
+| Review fixes (Part 1d): seeded queue submittable, past plans created at submit, `dropUnreachable` / `droppable`, PATCH reloads under the lock | ✅ | the commit "Address the Part 1d review notes" |
 | **Part 2, branch `feature/care`** | | |
 | 6. Migration, models, seed (care) | ⬜ | |
 | 7. Access, create, read, edit, status, owners, read marks | ⬜ | |
@@ -414,7 +415,25 @@ Keep the existing conventions:
   `row` (a replace, not a merge).
 - *(Part 1d)* **Seed:** the call is queued on the live draft's member with the longest missed streak, the
   message on the newest member; the planned message in the care seed is the group leader's, for tomorrow.
-  No random numbers.
+  No random numbers. *(Review)* The queue's writer is the draft's leader, whose member the seed now links
+  to `seed-user-<member id>` (`members.user_id`), with `author_perms` = auth-server's `smallGroupLeader`, so
+  the seeded draft can be submitted (checked on `crd-seed`: 6 entries became 8 and the queue emptied; the
+  seeded draft's own answers are deliberately incomplete, so a real submit needs them filled first).
+- *(Part 1d, review)* **Past plans at submit.** A queued **planned** entry whose day has passed is created
+  anyway (it becomes past due, *Record how it went*): `validate_fields(..., allow_past_plan=True)` at the
+  submit only. Queuing and editing keep "a plan can't be in the past". Everything else is re-checked.
+- *(Part 1d, review)* **Stuck entries: `dropUnreachable`.** An entry is *droppable* when its writer can no
+  longer fix it: their member is no longer linked to `author_user_id` (reason `link`), they can no longer see
+  the draft (`can_see_draft` for their member, today's led groups: reason `not_visible`), or their scope no
+  longer reaches its people (reason `people` from `PersonNotFoundError`; an *inactive* person is also
+  `people` but not droppable, the writer can remove them). The submit body takes optional
+  `dropUnreachable` (default false). The submit now collects every failure: a non-droppable one is raised
+  first (`droppable: false`, whatever the flag), so the dialog never offers to drop when that wouldn't
+  help; otherwise, without the flag the first droppable failure is raised (`droppable: true`), and with it
+  every droppable entry is deleted, not created, and the submit goes on. `retry` is not droppable. The
+  422 `care_draft` body gains `droppable`.
+- *(Part 1d, review)* **PATCH and DELETE reload the draft under the report's lock** (`queue_draft` takes
+  `draft_id`, `delete_draft` too), so a draft deleted meanwhile is 404 (`DraftGoneError`), not a 500.
 
 ---
 
@@ -451,7 +470,7 @@ New domain package `data/care/` (`models/`, `queries.py`, `services.py`, `result
   source as gone.
 - `cancel_reason` (≤ 500, null), `completed_at` (timestamptz, null).
 - `created_at`, `edited_at`, `deleted_at`.
-- CHECK `kind IN ('call', 'meeting', 'visit') OR status = 'done'` (rule 6).
+- CHECK `kind IN ('call', 'meeting', 'visit') OR status = 'done'` (rule 6) (Part 1d adds `message`).
 - Indexes: `(occurred_on DESC)`, `(author_user_id, status, occurred_on)` for Coming up, and partial
   on `deleted_at IS NULL` where it helps.
 
@@ -1079,13 +1098,19 @@ for the owner picker (rule 27):
     (20 per writer per report), and `POST /care-log`'s 422 codes (`kind_status`, `date`, `text`, `others`,
     `heard_from`, `meeting_mode`, `people`, `participants`); 404 for a person outside the caller's scope,
     for another writer's `draftId`, and for a report the caller can't see.
+  - Submit body: `{ version: number, dropUnreachable?: boolean }` (default false). With `true`, queued
+    entries whose writer can no longer fix them (`droppable`, below) are deleted instead of stopping the
+    submit. A queued **planned** entry whose day has passed is created anyway (past due).
   - Submit (`POST /small-group-reports/{id}/submit`): the 200 body is the report as before plus
     `careEntriesCreated: number` (entries created whose author is the caller; 0 when none). Only this route
     has it. 422 `{ detail, code: "care_draft", draftId, writer: { memberId, name }, person: { memberId |
-    guestId, name }, reason }` when a queued entry (any writer's, the first by id) can't become an entry;
-    `reason` is the inner code (`date`, `text`, `people`, `participants`, `kind_status`, ... or `link`,
-    `retry`); nothing was submitted and the queue is intact. A writer not in the submit's caller can fail
-    it too, so staff-app names `writer` and `person`.
+    guestId, name }, reason, droppable }` when a queued entry (any writer's) can't become an entry;
+    `reason` is the inner code (`text`, `people`, `participants`, `kind_status`, ... or `link`,
+    `not_visible`, `retry`); nothing was submitted and the queue is intact. `droppable: true` only for
+    `link`, `not_visible` and `people` for a person the writer no longer reaches: send the submit again with
+    `dropUnreachable: true` to submit without those entries. A failure with `droppable: false` is always
+    reported first (the first by id), so offering to drop always helps. A writer other than the submit's
+    caller can fail it, so staff-app names `writer` and `person`.
   - `GET /small-group-reports/{reportId}/care-log` (`careLog: view` + `smallGroupReports: view`) →
     `CareLogEntrySchema[]` of the entries that came from the report's rows or sections, as far as the
     caller sees them, by date and time; 404 for a draft or a report outside the caller's reach.

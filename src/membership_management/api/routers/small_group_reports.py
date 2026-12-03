@@ -939,7 +939,9 @@ def post_submit_small_group_report(
     created_by: list[str] = []  # the author (`sub`) of each entry created
 
     def create_queued(session: Session, locked: SmallGroupReport) -> None:
-        entries = create_queued_entries(session, locked, viewers, today=church_today())
+        entries = create_queued_entries(
+            session, locked, viewers, today=church_today(), drop_unreachable=body.drop_unreachable
+        )
         created_by.extend(entry.author_user_id for entry in entries)
 
     try:
@@ -961,6 +963,7 @@ def post_submit_small_group_report(
             writer={"memberId": exc.writer_member_id, "name": exc.writer_name},
             person={**person_ref, "name": exc.person_name},
             reason=exc.reason,
+            droppable=exc.droppable,
         ) from exc
     except (
         ReportAlreadySubmittedError,
