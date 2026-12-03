@@ -101,7 +101,7 @@ Keep the existing conventions:
 | 10. `care` timeline source and linked-care lookups | ✅ | `1a75db9` |
 | 11. Owner options | ✅ | `eaac67f` |
 | 12. Docs (Part 2) | ✅ | `352d873` |
-| Review fixes (Part 2): linked lookup status and source visibility, rule 43 owners, ownership through the account link, prayer about the caller, stubs, list order | ✅ | the commit "Address the care Part 2 review notes" (hash in the next commit) |
+| Review fixes (Part 2): linked lookup status and source visibility, rule 43 owners, ownership through the account link, prayer about the caller, stubs, list order | ✅ | `eb69d22` |
 
 ### Decisions and deviations
 
