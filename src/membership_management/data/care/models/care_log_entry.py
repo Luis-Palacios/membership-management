@@ -66,7 +66,9 @@ class CareLogSourceKind(StrEnum):
 
 
 # Kinds that may be planned (rule 6); the others are always done.
-PLANNABLE_KINDS = frozenset({CareLogKind.CALL, CareLogKind.MEETING, CareLogKind.VISIT})
+PLANNABLE_KINDS = frozenset(
+    {CareLogKind.CALL, CareLogKind.MESSAGE, CareLogKind.MEETING, CareLogKind.VISIT}
+)
 
 
 def _enum(enum: type[StrEnum], name: str, length: int) -> Enum:
@@ -91,7 +93,9 @@ class CareLogEntry(MemberManagementBase):
 
     __tablename__ = "care_log_entries"
     __table_args__ = (
-        CheckConstraint("kind IN ('call', 'meeting', 'visit') OR status = 'done'", name="plan_kinds"),
+        CheckConstraint(
+            "kind IN ('call', 'message', 'meeting', 'visit') OR status = 'done'", name="plan_kinds"
+        ),
         # A plan may have no purpose, and cancelling it keeps it that way.
         CheckConstraint("status <> 'done' OR text IS NOT NULL", name="text_when_done"),
         CheckConstraint("(kind = 'meeting') = (meeting_mode IS NOT NULL)", name="meeting_mode_iff_meeting"),

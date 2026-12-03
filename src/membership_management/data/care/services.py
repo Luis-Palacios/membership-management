@@ -315,7 +315,7 @@ def validate_fields(fields: CareLogFields, *, today: date, previous: CareLogEntr
     # Planned and cancelled entries alike (CHECK ck_care_log_entries_plan_kinds): a cancelled plan's kind
     # can't be edited into one that is never planned.
     if fields.status != CareLogStatus.DONE and fields.kind not in PLANNABLE_KINDS:
-        raise CareLogInvalidError("kind_status", "Only a call, meeting or visit can be planned.")
+        raise CareLogInvalidError("kind_status", "Only a call, message, meeting or visit can be planned.")
 
     if fields.status == CareLogStatus.DONE and fields.occurred_on > today:
         raise CareLogInvalidError("date", "Something that happened can't be in the future.")

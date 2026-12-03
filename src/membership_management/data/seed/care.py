@@ -141,6 +141,17 @@ def seed_care_log(ctx: SeedContext) -> None:
             participants=[leader.id],
             created_at=at(-2, 9),
         ),
+        # Part 1d: a message planned for tomorrow, by the leader.
+        _entry(
+            kind=CareLogKind.MESSAGE,
+            status=CareLogStatus.PLANNED,
+            occurred_on=today + timedelta(days=1),
+            text="Escribirle para recordarle la reunión del jueves.",
+            visibility=CareLogVisibility.LEADERS,
+            author=(leader.id, leader_user),
+            people=[("member", lucia)],
+            created_at=at(-1, 18),
+        ),
         # Something an elder heard: elders only.
         _entry(
             kind=CareLogKind.HEARD,

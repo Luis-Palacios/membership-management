@@ -12,6 +12,7 @@ from membership_management.data.care.models.care_log_entry_note_revision import 
 from membership_management.data.care.models.care_log_entry_participant import CareLogEntryParticipant
 from membership_management.data.care.models.care_log_entry_person import CareLogEntryPerson
 from membership_management.data.care.models.care_log_entry_revision import CareLogEntryRevision
+from membership_management.data.care.models.report_care_draft import ReportCareDraft
 
 __all__ = [
     "PLANNABLE_KINDS",
@@ -26,4 +27,5 @@ __all__ = [
     "CareLogStatus",
     "CareLogVisibility",
     "MeetingMode",
+    "ReportCareDraft",
 ]

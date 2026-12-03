@@ -2,6 +2,7 @@ from datetime import datetime, time, timedelta
 
 from sqlalchemy import exists, select
 
+from membership_management.data.care.models import ReportCareDraft
 from membership_management.data.seed.context import MANAGUA_TZ, SeedContext
 from membership_management.data.small_groups.models import (
     GroupAudience,
@@ -12,6 +13,7 @@ from membership_management.data.small_groups.models import (
     SmallGroupReportAttendance,
     SmallGroupRole,
 )
+from membership_management.data.small_groups.results import RosterPerson
 from membership_management.data.small_groups.services import NOT_FILED_WINDOW_DAYS, roster_on_date
 
 # Bello Horizonte: attendance taken live, so everyone has the group answer and only some the church one.
@@ -31,7 +33,10 @@ def seed_report_drafts(ctx: SeedContext) -> None:
     ).all()
     live = next(g for g in groups if g.name == LIVE_DRAFT_GROUP)
     forgotten = next(g for g in groups if g.name != LIVE_DRAFT_GROUP)
-    _replace_with_draft(ctx, live, group_answers=None, church_answers=LIVE_CHURCH_ANSWERS, saves=4)
+    live_report = _replace_with_draft(
+        ctx, live, group_answers=None, church_answers=LIVE_CHURCH_ANSWERS, saves=4
+    )
+    _queue_care(ctx, live_report)
     _replace_with_draft(
         ctx, forgotten, group_answers=FORGOTTEN_ANSWERS, church_answers=FORGOTTEN_ANSWERS, saves=1
     )
@@ -40,7 +45,7 @@ def seed_report_drafts(ctx: SeedContext) -> None:
 
 def _replace_with_draft(
     ctx: SeedContext, group: SmallGroup, *, group_answers: int | None, church_answers: int, saves: int
-) -> None:
+) -> SmallGroupReport:
     """`group_answers` None means everyone. `saves` is the draft's version: more than one has been edited."""
     session = ctx.session
     report = session.scalars(
@@ -60,8 +65,7 @@ def _replace_with_draft(
     roster = roster_on_date(session, group.id, meeting_date)
     leader_id = next(p.member_id for p in roster if p.role == SmallGroupRole.LEADER)
     started_at = datetime.combine(meeting_date, time(19, 30), MANAGUA_TZ)
-    session.add(
-        SmallGroupReport(
+    draft = SmallGroupReport(
             small_group=group,
             meeting_date=meeting_date,
             address=group.meeting_address,
@@ -81,4 +85,65 @@ def _replace_with_draft(
                 for index, person in enumerate(roster)
             ],
         )
+    session.add(draft)
+    session.flush()
+    return draft
+
+
+def _queue_care(ctx: SeedContext, report: SmallGroupReport) -> None:
+    """Two entries queued by the draft's leader (Part 1d): a planned call on the row of the member who
+    missed the most meetings in a row, and a planned message on the row of the newest member. The queue
+    only holds what `POST .../care-drafts` stores, so submitting the seeded draft creates real entries."""
+    session = ctx.session
+    roster = roster_on_date(session, report.small_group_id, report.meeting_date)
+    members = [p for p in roster if p.member_id is not None and p.role == SmallGroupRole.MEMBER]
+    if len(members) < 2:
+        return
+    missed = max(members, key=lambda p: (p.missed_streak, -(p.member_id or 0)))
+    newer = max((p for p in members if p is not missed), key=lambda p: (p.joined_at, p.member_id or 0))
+    leader_id = report.started_by_member_id
+    leader_user = f"seed-user-{leader_id}"
+    perms = {"careLog": ["view", "create"]}
+
+    def queued(person: RosterPerson, payload: dict[str, object]) -> ReportCareDraft:
+        return ReportCareDraft(
+            report_id=report.id,
+            author_user_id=leader_user,
+            author_member_id=leader_id,
+            member_id=person.member_id,
+            payload={
+                "status": "planned",
+                "meetingMode": None,
+                "occurredAtTime": None,
+                "others": None,
+                "participants": [],
+                "heardFrom": None,
+                "visibility": "leaders",
+                **payload,
+                "people": [{"memberId": person.member_id, "guestId": None}],
+            },
+            author_perms=perms,
+        )
+
+    session.add_all(
+        [
+            queued(
+                missed,
+                {
+                    "kind": "call",
+                    "occurredOn": (ctx.today + timedelta(days=2)).isoformat(),
+                    "occurredAtTime": "18:30",
+                    "text": "Llamarle para saber por qué ha faltado y cómo está.",
+                },
+            ),
+            queued(
+                newer,
+                {
+                    "kind": "message",
+                    "occurredOn": (ctx.today + timedelta(days=1)).isoformat(),
+                    "text": "Escribirle para darle la bienvenida al grupo.",
+                },
+            ),
+        ]
     )
+    session.flush()
