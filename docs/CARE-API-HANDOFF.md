@@ -99,10 +99,43 @@ Keep the existing conventions:
 | 8. Entries inside a care, check-ins, links, moving entries in | ✅ | `cda1ee8` |
 | 9. Care lists, counts, prayer summaries | ✅ | `7def598` |
 | 10. `care` timeline source and linked-care lookups | ✅ | `1a75db9` |
-| 11. Owner options | ⬜ | |
-| 12. Docs (Part 2) | ⬜ | |
+| 11. Owner options | ✅ | `eaac67f` |
+| 12. Docs (Part 2) | ✅ | the commit "Document care (Part 2, stage 12)" |
 
 ### Decisions and deviations
+
+- **Part 2 (built December 3, 2026; the *Part 2 decisions* above are what was built, with these
+  differences and additions).**
+  - **No `checkIn` event.** A check-in moved with an entry (`POST /care-log` with `careCaseId` +
+    `nextCheckInOn`) writes no stream event (there is no event kind for it; a new kind would need a
+    migration): the entry is in the stream and `CareLogCreatedSchema` says `checkInMoved`. A check-in
+    moved by the status route is in that route's `status` / `reopened` event (`data.nextCheckInOn`).
+  - **`POST /care-log` always answers `CareLogCreatedSchema`** (the entry plus `nextCheckInOn`, `checkInMoved`;
+    null / false outside a care). `visibility` in the body is optional (`leaders` outside a care).
+    `nextCheckInOn` without `careCaseId` is 422 `check_in`.
+  - **A care started from an entry or a source** (`source` in `POST /care-cases`) writes the `started` event
+    with `linkId` / `entryId` and **no** `entryMoved` event (it would say the same twice); a moved entry
+    later (`POST …/links` with `careLogEntry`) writes `entryMoved`.
+  - **Entry moves** need the entry visible to the caller (404 otherwise), then its author or `careLog: all`
+    (403 `author`); the "not visible" and "gone" cases are a plain 404 whose detail says "Care not found."
+    (the error is shared with care lookups).
+  - **`GET /care-cases/linked`** answers only links whose source ids are still set; a link to a deleted
+    report keeps its row (ids null) and the `unlinked` event, but the lookup is by report so it is gone
+    from it too.
+  - **`delete_report` takes `before_delete`**, as the submit takes `before_submit`; the route passes
+    `unlink_report_sources` with the caller's user id (the events' `by_member_id` is null).
+  - **Participant viewer.** `participant_viewer` (`data/care/services.py`) builds another member as a viewer
+    from their permissions for the audience rule; `participants_gaining` uses it too (no behaviour change).
+  - **Care timeline dates** are the church date of `created_at` / `closed_at`, converted in Python
+    (`get_person_timeline` takes `care_date`, the API's `church_date`), then filtered by the range.
+  - **Tests.** `tests/test_care_access.py` (access function and entries inside a care, SQL),
+    `tests/test_care_cases.py` (stages 7–9 through the routes) and `tests/test_care_cases_sources.py`
+    (stages 10–11), all on the scratch database (`CARE_TEST_DATABASE_URL`); 161 tests in the repo, none
+    skipped with it set. Migration: `upgrade head`, `alembic check`, `downgrade -1` + `upgrade head`, and the
+    seed on an empty scratch database (6 cares) were run in stage 6.
+  - **Not covered by a test:** the drafts' 422 `care_case` (a one-line guard in `_fields`), moving an entry
+    in on a `private` care by `careLog: all` only (the SQL is the same as the author's path), and the 503 on
+    `POST …/owners`.
 
 - **Branch names:** the handoff first said `care-log` and `care`; a workspace hook only allows
   `feature/`, `fix/` or `chore/` + kebab-case, so they are `feature/care-log` and `feature/care`
