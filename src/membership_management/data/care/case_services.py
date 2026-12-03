@@ -158,7 +158,8 @@ def care_can_open(session: Session, viewer: CareLogViewer, care_id: int) -> bool
 
 
 def is_owner(care: CareCase, user_id: str) -> bool:
-    return any(owner.user_id == user_id for owner in care.owners)
+    """Through the account link (rule 21): the owner's member is linked to this user today."""
+    return any(owner.member.user_id == user_id for owner in care.owners)
 
 
 def is_manager(viewer: CareLogViewer, care: CareCase) -> bool:
@@ -311,11 +312,17 @@ def _person_data(names: Mapping[PersonKey, str], people: Collection[PersonKey]) 
 
 
 def owner_members(
-    session: Session, member_ids: Sequence[int], allowed_users: Collection[str]
+    session: Session,
+    member_ids: Sequence[int],
+    allowed_users: Collection[str],
+    people_member_ids: Collection[int] = (),
 ) -> list[Member]:
-    """Rules 24 and 27: each must be an active member linked to a user who holds `care: view`
-    (`allowed_users`, auth-server's answer). 422 `owner` otherwise."""
+    """Rules 24, 27 and 43: each must be an active member linked to a user who holds `care: view`
+    (`allowed_users`, auth-server's answer), and not one of the care's own people (the person never sees it,
+    so they can't follow it). 422 `owner` otherwise."""
     unique = list(dict.fromkeys(member_ids))
+    if any(member_id in people_member_ids for member_id in unique):
+        raise CareLogInvalidError("owner", "Someone a care is about can't be one of its owners.")
     if len(unique) > MAX_OWNERS:
         raise CareLogInvalidError("owner", f"A care has at most {MAX_OWNERS} owners.")
     members = {m.id: m for m in session.scalars(select(Member).where(Member.id.in_(unique)))}
@@ -508,6 +515,9 @@ def _change_people(
     removed = [p for p in current if p not in people]
     if not added and not removed:
         return
+    owner_members_ids = {o.member_id for o in care.owners}
+    if any(kind == "member" and i in owner_members_ids for kind, i in added):
+        raise CareLogInvalidError("people", "An owner of this care can't be one of the people it is about.")
     # Only people added now are checked against the caller's scope; the ones already there stay.
     check_people(session, care_people_viewer(viewer), added)
     names = person_names(session, [*added, *removed])
@@ -605,6 +615,8 @@ def take_care(session: Session, care_id: int, *, user_id: str, member: Member) -
         raise CareConflictError("closed", "A closed care can't be taken: reopen it first.")
     if care.owners:
         raise CareConflictError("has_owner", "Someone already took this care.")
+    if any(p.member_id == member.id for p in care.people):
+        raise CareLogInvalidError("owner", "Someone a care is about can't be one of its owners.")
     now = _db_now(session)
     care.owners.append(
         CareCaseOwner(member_id=member.id, user_id=user_id, added_by_user_id=user_id, added_at=now)
@@ -636,6 +648,8 @@ def add_owner(
     _require_manager(viewer, care)
     if any(o.member_id == owner.id for o in care.owners):
         raise CareConflictError("already_owner", "They already own this care.")
+    if any(p.member_id == owner.id for p in care.people):
+        raise CareLogInvalidError("owner", "Someone a care is about can't be one of its owners.")
     if len(care.owners) >= MAX_OWNERS:
         raise CareLogInvalidError("owner", f"A care has at most {MAX_OWNERS} owners.")
     now = _db_now(session)
@@ -978,14 +992,21 @@ def stream_entries(session: Session, viewer: CareLogViewer, care_id: int) -> lis
     return load_entries(session, list(ids))
 
 
-def deleted_entry_stubs(session: Session, care_id: int) -> list[tuple[int, date, datetime]]:
-    """What is left of the entries deleted inside the care: (id, date, deleted at), no content."""
+def deleted_entry_stubs(
+    session: Session, viewer: CareLogViewer, care_id: int
+) -> list[tuple[int, date, datetime]]:
+    """What is left of the entries deleted inside the care that the caller would have seen: (id, date,
+    created at), no content, newest first like the stream (decision 13)."""
     rows = session.execute(
-        select(CareLogEntry.id, CareLogEntry.occurred_on, CareLogEntry.deleted_at).where(
-            CareLogEntry.care_case_id == care_id, CareLogEntry.deleted_at.is_not(None)
+        select(CareLogEntry.id, CareLogEntry.occurred_on, CareLogEntry.created_at)
+        .where(
+            CareLogEntry.care_case_id == care_id,
+            CareLogEntry.deleted_at.is_not(None),
+            care_log_visible_condition(viewer),
         )
+        .order_by(CareLogEntry.created_at.desc(), CareLogEntry.id.desc())
     )
-    return [(row.id, row.occurred_on, row.deleted_at) for row in rows if row.deleted_at is not None]
+    return [(row.id, row.occurred_on, row.created_at) for row in rows]
 
 
 def care_events(session: Session, care_id: int) -> list[CareCaseEvent]:

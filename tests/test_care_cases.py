@@ -370,6 +370,16 @@ class LinksAndMovesTest(CareRoutesTestCase):
         )
         self.assertEqual((403, "author"), (response.status_code, response.json()["code"]))
 
+    def test_care_log_all_moves_an_entry_that_is_not_theirs(self) -> None:
+        care_id = self.started(visibility="allLeaders")
+        entry = self.loose_entry(self.lena)  # Erin Elder holds `careLog: all`, Lena wrote it
+        response = self.client.post(
+            f"/care-cases/{care_id}/links", json={"source": {"kind": "careLogEntry", "entryId": entry.id}}
+        )
+        self.assertEqual(201, response.status_code, response.text)
+        self.db.refresh(entry)
+        self.assertEqual(care_id, entry.care_case_id)
+
     def test_the_entrys_people_must_be_the_cares(self) -> None:
         care_id = self.started()
         entry = self.entry(self.elder, [self.pablo])

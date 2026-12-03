@@ -129,6 +129,11 @@ class _Base(CareDbTestCase):
 
 
 class QueueRouteTest(_Base):
+    def test_a_queued_entry_cannot_go_inside_a_care(self) -> None:
+        response = self.queue(careCaseId=1)
+        self.assertEqual((422, "care_case"), (response.status_code, response.json()["code"]))
+        self.assertEqual(0, self.count(ReportCareDraft))
+
     def test_queue_list_edit_and_delete_as_the_writer(self) -> None:
         created = self.queue()
         self.assertEqual(201, created.status_code, created.text)

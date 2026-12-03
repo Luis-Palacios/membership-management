@@ -188,6 +188,12 @@ class CareRefSchema(CamelModel):
     title: str
 
 
+class CareLinkedRefSchema(CareRefSchema):
+    """The care as the linked lookup names it: id, title and status."""
+
+    status: CareStatus
+
+
 class CareLinkedAttendanceSchema(CamelModel):
     type: Literal["attendance"] = "attendance"
     member_id: int | None
@@ -212,7 +218,7 @@ class CareLinkedSchema(CamelModel):
         CareLinkedAttendanceSchema | CareLinkedSectionSchema | CareLinkedConversationSchema,
         Field(discriminator="type"),
     ]
-    care_case: CareRefSchema
+    care_case: CareLinkedRefSchema
 
 
 class CareRowPersonSchema(CamelModel):

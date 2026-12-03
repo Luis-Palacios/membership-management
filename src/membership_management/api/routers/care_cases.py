@@ -27,6 +27,7 @@ from membership_management.api.schemas.care_cases import (
     CareLinkBodySchema,
     CareLinkedAttendanceSchema,
     CareLinkedConversationSchema,
+    CareLinkedRefSchema,
     CareLinkedSchema,
     CareLinkedSectionSchema,
     CareMovePreviewSchema,
@@ -65,6 +66,7 @@ from membership_management.data.care.case_services import (
     care_can_open,
     check_in_state,
     get_care,
+    is_manager,
     is_unread,
     mark_read,
     move_preview,
@@ -84,6 +86,7 @@ from membership_management.data.care.services import (
     PersonNotFoundError,
     SourceNotFoundError,
     resolve_source,
+    source_refs,
 )
 from membership_management.data.members.models import Member
 from membership_management.data.small_groups.models import ReportSection
@@ -219,7 +222,9 @@ def post_care(
         source, entry_id = (None, None) if body.source is None else source_of(db, ctx, body.source)
         owners: list[Member] = []
         if body.owners:
-            owners = owner_members(db, body.owners, allowed_owner_users(db))
+            owners = owner_members(
+                db, body.owners, allowed_owner_users(db), [i for kind, i in people if kind == "member"]
+            )
         care_id = start_care(
             db,
             ctx.viewer,
@@ -421,7 +426,14 @@ def get_linked(
     if not ids or len(ids) > MAX_LINKED_REPORTS:
         raise CodedHTTPError(422, "Send between 1 and 100 report ids, separated by commas.", "report_ids")
     results: list[CareLinkedSchema] = []
-    for linked in linked_cares(db, ctx.viewer, list(dict.fromkeys(ids))):
+    found = linked_cares(db, ctx.viewer, list(dict.fromkeys(ids)))
+    refs = source_refs(db, [linked.link for linked in found])
+    for linked in found:
+        # Rules 12, 36: a link whose source the caller can't open says nothing about it, even though the
+        # caller can open the care.
+        ref = refs.get(linked.link.id)
+        if ref is None or not source_visible(ref, ctx):
+            continue
         anchor: CareLinkedAttendanceSchema | CareLinkedSectionSchema | CareLinkedConversationSchema
         if linked.kind == "attendance":
             anchor = CareLinkedAttendanceSchema(member_id=linked.member_id, guest_id=linked.guest_id)
@@ -435,7 +447,9 @@ def get_linked(
             CareLinkedSchema(
                 report_id=linked.report_id,
                 anchor=anchor,
-                care_case=CareRefSchema(id=linked.care_id, title=linked.care_title),
+                care_case=CareLinkedRefSchema(
+                    id=linked.care_id, title=linked.care_title, status=linked.care_status
+                ),
             )
         )
     return results
@@ -524,7 +538,7 @@ def patch_care(
             changes["visibility"] = CareVisibility(body.visibility)
         if "urgent" in sent:
             if body.urgent is None:
-                raise CareLogInvalidError("status", "Urgent is on or off.")
+                raise CareLogInvalidError("urgent", "Urgent is on or off.")
             changes["urgent"] = body.urgent
         if "prayer_summary" in sent:
             changes["prayer_summary"] = body.prayer_summary
@@ -579,7 +593,7 @@ def post_take(
     taker = linked_member(member)
     try:
         take_care(db, care_id, user_id=ctx.claims.sub, member=taker)
-    except (CareConflictError, CareNotFoundError) as exc:
+    except (CareLogInvalidError, CareConflictError, CareNotFoundError) as exc:
         raise http_error(exc) from exc
     return detail_of(db, ctx, care_id)
 
@@ -602,7 +616,11 @@ def post_owner(
     actor_id = linked_member(member).id
     grants_access = care.visibility != CareVisibility.ALL_LEADERS
     try:
-        owner = owner_members(db, [body.member_id], allowed_owner_users(db))[0]
+        # Manage first (403 `owner`): a non-manager gets neither a validation answer nor an auth-server call.
+        if not is_manager(ctx.viewer, care):
+            raise CareForbiddenError("owner", "Only an owner of this care, or an elder, can do this.")
+        people_members = [p.member_id for p in care.people if p.member_id is not None]
+        owner = owner_members(db, [body.member_id], allowed_owner_users(db), people_members)[0]
         add_owner(db, ctx.viewer, care_id, owner, user_id=ctx.claims.sub, member_id=actor_id)
     except (CareLogInvalidError, CareConflictError, CareForbiddenError, CareNotFoundError) as exc:
         raise http_error(exc) from exc

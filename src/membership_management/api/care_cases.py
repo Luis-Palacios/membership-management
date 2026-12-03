@@ -74,8 +74,8 @@ def care_detail(
         for entry, schema in zip(entries, entry_items, strict=True)
     ]
     items.extend(
-        CareStreamDeletedSchema(at=deleted_at, entry_id=entry_id, occurred_on=occurred_on)
-        for entry_id, occurred_on, deleted_at in deleted_entry_stubs(db, care.id)
+        CareStreamDeletedSchema(at=created_at, entry_id=entry_id, occurred_on=occurred_on)
+        for entry_id, occurred_on, created_at in deleted_entry_stubs(db, ctx.viewer, care.id)
     )
     items.extend(
         CareStreamEventSchema(
@@ -143,6 +143,10 @@ def care_detail(
         can_open=can_open,
         can_manage=update and is_manager(ctx.viewer, care),
         can_update=update and linked,
-        can_take=update and linked and not care.owners and care.status != CareStatus.CLOSED,
+        can_take=update
+        and linked
+        and not care.owners
+        and care.status != CareStatus.CLOSED
+        and not (ctx.member is not None and any(p.member_id == ctx.member.id for p in care.people)),
         check_in_suggestion_days=CareCheckInSuggestionSchema(**CHECK_IN_SUGGESTION_DAYS),
     )

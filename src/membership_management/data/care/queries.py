@@ -79,6 +79,16 @@ def guest_in_scope_condition(
     )
 
 
+def owned_by_condition(user_id: str) -> ColumnElement[bool]:
+    """The user owns the care **through the account link** (rules 18, 21): the owner row's member is linked
+    to this user today (`members.user_id`). `care_case_owners.user_id` is an audit copy nobody reads, so an
+    unlinked owner opens nothing through ownership and a relinked one does again."""
+    return exists().where(
+        CareCaseOwner.care_case_id == CareCase.id,
+        CareCaseOwner.member_id.in_(select(Member.id).where(Member.user_id == user_id)),
+    )
+
+
 def care_visible_condition(viewer: CareLogViewer) -> ColumnElement[bool]:
     """Rule 18, over `care_cases`: who can open a care. The one definition; every route, list, count, the
     timeline source, the linked lookups and the entries inside a care use it. `care: all` opens every
@@ -90,7 +100,7 @@ def care_visible_condition(viewer: CareLogViewer) -> ColumnElement[bool]:
         return true()
     if not viewer.care_view:
         return false()
-    owner = exists().where(CareCaseOwner.care_case_id == CareCase.id, CareCaseOwner.user_id == viewer.user_id)
+    owner = owned_by_condition(viewer.user_id)
     person_in_scope = exists().where(
         CareCasePerson.care_case_id == CareCase.id,
         or_(
@@ -396,6 +406,7 @@ def linked_cares_query(viewer: CareLogViewer, report_ids: Collection[int]) -> Se
             CareCaseLink,
             CareCase.id.label("care_id"),
             CareCase.title.label("care_title"),
+            CareCase.status.label("care_status"),
             report_id.label("report_id"),
         )
         .join(CareCase, CareCase.id == CareCaseLink.care_case_id)

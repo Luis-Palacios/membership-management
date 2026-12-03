@@ -101,6 +101,7 @@ Keep the existing conventions:
 | 10. `care` timeline source and linked-care lookups | ✅ | `1a75db9` |
 | 11. Owner options | ✅ | `eaac67f` |
 | 12. Docs (Part 2) | ✅ | `352d873` |
+| Review fixes (Part 2): linked lookup status and source visibility, rule 43 owners, ownership through the account link, prayer about the caller, stubs, list order | ✅ | the commit "Address the care Part 2 review notes" (hash in the next commit) |
 
 ### Decisions and deviations
 
@@ -253,8 +254,8 @@ Keep the existing conventions:
 - **Stage 5, docs:** `docs/ARCHITECTURE.md` has a *Care log* section and the routes in the role x route
   table (and one sentence in *Person timeline*); `CLAUDE.md` one bullet. `docs/ROADMAP.md` lists no
   features, so it is untouched. **Part 1 is done in this repo.** Others: staff-app needs the `careLog`
-  permission names in its typed unions (auth-server already ships them in `perms`; a session or JWT
-  minted before that has no `careLog`, so sign in again), the schemas above (`CareLogEntrySchema`, the
+  permission names in its typed unions (auth-server already ships them in `perms`, minted per JWT with
+  the cookie cache off, so nobody signs in again), the schemas above (`CareLogEntrySchema`, the
   timeline's `careLog` entry and `counts.careLog`, `coming-up`, `people-search`) and the error codes.
   Part 2 starts from `main` as `feature/care` once this is merged; it makes `visibility` nullable and adds
   `care_case_id` as the handoff says.
@@ -487,7 +488,8 @@ match).
    both the care log condition and the care condition. The access function is `care_visible_condition(viewer)`
    in `data/care/queries.py` (rule 18, the only SQL definition) with `care_can_open(session, viewer, id)`
    for one id; every route, list, count, timeline source and lookup uses it. `care: all` opens every care;
-   otherwise `care: view` and one of: an owner (`care_case_owners.user_id = sub`); `peoplesLeaders` with a
+   otherwise `care: view` and one of: an owner (the care has an owner whose member's `members.user_id` is
+   `sub`: ownership follows the account link, decision 23); `peoplesLeaders` with a
    person of the care in the caller's members / guests scope; `allLeaders`. **Rule 43 / rule 8's "the
    person never sees it"**: for the `peoplesLeaders` and `allLeaders` branches, a care with the caller's
    own member among its people is not opened (an owner is an explicit grant and `care: all` sees all, as
@@ -579,7 +581,8 @@ match).
 18. **Lists.** `GET /care-cases?tab=&mine=&urgent=&groupId=&page=&pageSize=` (`care: view`) answers `{ items,
     total, page, pageSize }` (25 by default, 100 at most, the repo's other lists). `groupId` follows the care
     log's reach (404 outside it). Attention (rule 39) excludes closed cares; its order is urgent first, then
-    overdue, due, later, ownerless ahead inside each, then newest activity. `counts` is
+    overdue, due, later; inside a rank the earliest `nextCheckInOn` first (rule 39), then ownerless ahead of
+    owned, then newest activity. `counts` is
     `{ attention, open, unread, prayer, closed, badge }`, none filtered by `mine` / `urgent` / `groupId`.
 19. **Timeline source `care`** sits after `careLog` and before reports on a date (so a care's *started* entry
     is under the entries inside it): `{ kind: "care", date, event: "started" | "closed", care: { id, title,
@@ -595,6 +598,30 @@ match).
     badge, prayer summaries, the timeline source and the linked lookup; the migration was checked on
     `care2-scratch` (upgrade, `alembic check`, `downgrade -1` + `upgrade head`) and the seed on the empty
     `care2-seed`.
+22. **Review fixes (Part 2), the linked lookup.** `careCase` is `{ id, title, status }` (a `CareRef` plus
+    `status`, `CareLinkedRefSchema`). A link is omitted when the caller can't open its **source** (rules
+    12, 36): the same `source_refs` + `source_visible` as a care's `links`, so a leader of another group
+    who opens an `allLeaders` care learns nothing about a row of a group they don't see; a draft report
+    or a source that is gone is omitted too.
+23. **Review fixes, ownership follows the account link** (rules 18, 21). Who owns a care is resolved through
+    `members.user_id` (`owned_by_condition`, `is_owner`, the `mine` / badge / attention filters), never by
+    comparing `sub` with a stored user id. `care_case_owners.user_id` is **kept as an audit value** (the
+    account at the time the owner was added, written, never read): dropping it would have meant editing
+    the unmerged migration for no gain. An owner whose member is unlinked is still listed and opens
+    nothing through ownership; linking again (to any account) restores it.
+24. **Review fixes, rule 43 both ways.** A member who is one of the care's people can't be an owner: 422
+    `owner` on start, on `POST .../owners` and on take (`canTake` is false for them); the other way, a
+    `PATCH` that adds to `people` a member who already owns the care is 422 `people`. `care: all` still
+    sees every care. `POST .../owners` checks manage first (403 `owner`) and only then validates the
+    member or asks auth-server.
+25. **Review fixes, prayer.** `prayer-summaries` and `counts.prayer` leave out the cares whose people
+    include the caller's own member, unless `care: all` (rule 43).
+26. **Review fixes, stream stubs.** `entryDeleted` stubs only for entries inside the care that the caller
+    would have seen (`care_log_visible_condition`), newest first (decision 13); their `at` is the entry's
+    `createdAt` (not the deletion time), so a stub sits where the entry was.
+27. **Review fixes, small.** A null `urgent` is 422 `urgent`; `prayer_summaries` loads `prayer_summary_by`
+    in the same query; tests added for a queued entry with `careCaseId` (422 `care_case`), `careLog: all`
+    moving an entry that isn't theirs, and 503 on `POST .../owners`.
 
 ---
 
@@ -1070,8 +1097,8 @@ all exported from `models/__init__.py` (already imported by `data/models.py`). M
 like conversations rule 17) with `last_activity_by_user_id`, `closed_at`, `closed_by_user_id`,
 `closing_note` (CHECK: the three set exactly when closed). Title 1-120 and description 1-4000 by CHECK.
 
-**`care_case_people`** (person pair, unique), **`care_case_owners`** (`member_id`, `user_id`,
-`added_by_user_id`, `added_at`; unique `(care_case_id, member_id)`), **`care_case_events`**
+**`care_case_people`** (person pair, unique), **`care_case_owners`** (`member_id`, `user_id` (an audit copy, never read:
+ownership follows `members.user_id`), `added_by_user_id`, `added_at`; unique `(care_case_id, member_id)`), **`care_case_events`**
 (`kind`, `data` jsonb, `by_user_id`, `by_member_id` null, `created_at`), **`care_case_links`**
 (`source_kind` attendance | section | conversation, the same source columns as entries with ON DELETE
 SET NULL, `created_by_user_id`, `created_at`), **`care_case_reads`** (`user_id`, `last_read_at`,
@@ -1100,7 +1127,7 @@ only definition) and `care_can_open` / `can_manage` in `data/care/services.py` (
 condition); `api/care_access.py` fills the viewer's `care_all` / `care_view`. **Every** route, list, count
 and timeline source uses it (*Part 2 decisions* 1, 2):
 - `care: all` → can open, and acts as an owner (manage).
-- Otherwise needs `care: view` and one of: an owner (`care_case_owners.user_id = sub`);
+- Otherwise needs `care: view` and one of: an owner (through `members.user_id = sub`);
   `peoplesLeaders` with a person in the caller's members / guests scope; `allLeaders`.
 - Outside it: **404**, and the care appears nowhere (rule 19).
 - **Manage** = owner or `care: all` (status, check-in, owners, visibility, edit, prayer summary), on a route
@@ -1179,7 +1206,8 @@ leader's badge never counts other people's cares.
 `GET /care-cases/prayer-summaries` (`care: view`): every care with a prayer summary, **whatever the
 caller can open** (rule 32): `{ text, sharedBy, sharedAt, careCase: { id, title } | null }`, the
 `careCase` only when the caller can open it (no id, title or people otherwise). Open and monitoring cares
-only; newest shared first. `counts.prayer` is their number.
+only; newest shared first. `counts.prayer` is their number. Cares whose people include the caller's own
+member are left out of both unless `care: all`.
 
 ## Stage 10: `care` timeline source and linked-care lookups
 
@@ -1192,9 +1220,9 @@ only; newest shared first. `counts.prayer` is their number.
   alone): *Part 2 decisions* 3.
 - **Linked-care lookups** (rule 37): `GET /care-cases/linked?reportIds=1,2,3` returns, per report,
   the links to cares the caller can open: `[{ reportId, anchor: { type: attendance, memberId |
-  guestId } | { type: section, section } | { type: conversation, conversationId }, careCase: { id, title
-  } }]` (*Part 2 decisions* 20). Used by Report detail, the conversation panel and Prayer & follow-up.
-  Nothing for cares the caller can't open.
+  guestId } | { type: section, section } | { type: conversation, conversationId }, careCase: { id, title,
+  status } }]` (*Part 2 decisions* 20, 22). Used by Report detail, the conversation panel and Prayer &
+  follow-up. Nothing for cares the caller can't open, nor for a link whose source they can't open.
 
 ## Stage 11: owner options
 
@@ -1300,8 +1328,10 @@ for the owner picker (rule 27):
     caller sees them, by date and time; 404 for a draft or a report outside the caller's reach.
   - Run migration `9c4f1e7a3b60` before the API starts. No auth-server change, no new permission.
 - **Part 2 (care), for staff-app** (types hand-written there; written before the build, corrected in stage 12
-  if the build differs). Needs `care` in the JWT `perms` (`all`, `view`, `create`, `update`): sign in again.
-  Run the Part 2 migration before the API starts. Permissions per route are in `docs/ARCHITECTURE.md`.
+  if the build differs). Needs `care` in the JWT `perms` (`all`, `view`, `create`, `update`); auth-server
+  already ships it (on `main`, perms minted per JWT, cookie cache off), so nobody signs in again.
+  Run the Part 2 migration `2440b0ac786a` (`alembic upgrade head`, deployed **before staff-app**) before
+  the API starts. Permissions per route are in `docs/ARCHITECTURE.md`.
   - **Enums.** `status`: `"open" | "monitoring" | "closed"`. `visibility` (a care):
     `"private" | "peoplesLeaders" | "allLeaders"`. `checkIn`: `"overdue" | "due" | "later" | "none"` (none
     when closed). An entry's `visibility` (`CareLogEntrySchema`) is now `"leaders" | "private" | null`.
@@ -1346,7 +1376,8 @@ for the owner picker (rule 27):
                   "createdAt": "…" }],
       "stream": [ /* newest first */
         { "type": "entry", "at": "…", "entry": CareLogEntrySchema },
-        { "type": "entryDeleted", "at": "…", "entryId": 31, "occurredOn": "2026-10-02" },
+        { "type": "entryDeleted", "at": "…" /* the entry's createdAt */, "entryId": 31,
+          "occurredOn": "2026-10-02" } /* only for entries the caller would have seen */,
         { "type": "event", "id": 55, "at": "…", "kind": "status", "data": { … },
           "by": Who | { "memberId": null, "name": null } /* never null itself */ } ],
       "unread": false, "lastReadAt": "…" | null,
@@ -1421,8 +1452,8 @@ for the owner picker (rule 27):
     503 `owners_unavailable`.
   - **`GET /care-cases/linked?reportIds=1,2,3`** → `[{ "reportId": 120, "anchor": { "type": "attendance",
     "memberId": 41 | "guestId": 4 } | { "type": "section", "section": "followUp" } | { "type":
-    "conversation", "conversationId": 88 }, "careCase": CareRef }]`; 422 `report_ids` when malformed or
-    over 100.
+    "conversation", "conversationId": 88 }, "careCase": { "id": 3, "title": "…", "status": "open" } }]`;
+    links whose source the caller can't open are left out; 422 `report_ids` when malformed or over 100.
   - **`GET /care-cases/move-preview?entryId=&careCaseId=` or `&visibility=`** → `{ "entryId": 31, "before":
     "leaders" | "private", "after": "private" | "peoplesLeaders" | "allLeaders", "change": "narrows" |
     "widens" | "same", "participants": [Who], "authorKeepsAccess": true }`; 404 when the entry isn't

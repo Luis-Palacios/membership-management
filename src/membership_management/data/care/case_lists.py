@@ -7,13 +7,14 @@ from datetime import date, datetime
 from typing import Literal
 
 from sqlalchemy import ColumnElement, and_, case, exists, false, func, or_, select, true
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from membership_management.data.care.access_rules import CareLogViewer
 from membership_management.data.care.case_services import care_query
 from membership_management.data.care.models import (
     CareCase,
     CareCaseEvent,
+    CareCaseLink,
     CareCaseOwner,
     CareCasePerson,
     CareCaseRead,
@@ -24,6 +25,7 @@ from membership_management.data.care.queries import (
     care_log_visible_condition,
     care_visible_condition,
     linked_cares_query,
+    owned_by_condition,
 )
 from membership_management.data.members.models import Member
 from membership_management.data.query_helpers import all_as
@@ -40,7 +42,7 @@ _ACTIVE = (CareStatus.OPEN, CareStatus.MONITORING)
 
 
 def _owned_by(user_id: str) -> ColumnElement[bool]:
-    return exists().where(CareCaseOwner.care_case_id == CareCase.id, CareCaseOwner.user_id == user_id)
+    return owned_by_condition(user_id)
 
 
 def _has_owner() -> ColumnElement[bool]:
@@ -122,14 +124,21 @@ def _list_order(tab: Tab, today: date) -> list[ColumnElement]:
     if tab == "closed":
         return [CareCase.closed_at.desc(), CareCase.id.desc()]
     if tab == "attention":
-        # Urgent first, then overdue, due, later; ownerless ahead inside each; then the newest activity.
+        # Rule 39: urgent first, then overdue, due, later; inside a rank the earliest check-in date first,
+        # ownerless ahead of owned; then the newest activity.
         rank = case(
             (CareCase.urgent.is_(True), 0),
             (_overdue(today), 1),
             (_due(today), 2),
             else_=3,
         )
-        return [rank, _has_owner().asc(), CareCase.last_activity_at.desc(), CareCase.id.desc()]
+        return [
+            rank,
+            CareCase.next_check_in_on.asc().nulls_last(),
+            _has_owner().asc(),
+            CareCase.last_activity_at.desc(),
+            CareCase.id.desc(),
+        ]
     return [CareCase.last_activity_at.desc(), CareCase.id.desc()]
 
 
@@ -184,14 +193,27 @@ def care_counts(session: Session, viewer: CareLogViewer, *, today: date) -> Care
             func.count().filter(and_(_not_closed(), badge)),
         ).where(visible)
     ).one()
-    prayer = session.scalar(select(func.count()).select_from(CareCase).where(*_prayer_filters()))
+    prayer = session.scalar(select(func.count()).select_from(CareCase).where(*_prayer_filters(viewer)))
     return CareCounts(
         attention=row[0], open=row[1], unread=row[2], closed=row[3], badge=row[4], prayer=prayer or 0
     )
 
 
-def _prayer_filters() -> list[ColumnElement[bool]]:
-    return [CareCase.prayer_summary.is_not(None), CareCase.status.in_(_ACTIVE)]
+def _about_the_caller(viewer: CareLogViewer) -> ColumnElement[bool]:
+    """The care's people include the caller's own member (rule 18's "never about yourself")."""
+    if viewer.member_id is None:
+        return false()
+    return exists().where(
+        CareCasePerson.care_case_id == CareCase.id, CareCasePerson.member_id == viewer.member_id
+    )
+
+
+def _prayer_filters(viewer: CareLogViewer) -> list[ColumnElement[bool]]:
+    """Shared summaries of active cares; one about the caller is hidden from them unless `care: all`."""
+    filters = [CareCase.prayer_summary.is_not(None), CareCase.status.in_(_ACTIVE)]
+    if not viewer.care_all:
+        filters.append(~_about_the_caller(viewer))
+    return filters
 
 
 @dataclass(frozen=True)
@@ -210,7 +232,8 @@ def prayer_summaries(session: Session, viewer: CareLogViewer) -> list[PrayerSumm
     can_open = care_visible_condition(viewer)
     rows = session.execute(
         select(CareCase, can_open.label("can_open"))
-        .where(*_prayer_filters())
+        .options(joinedload(CareCase.prayer_summary_by))
+        .where(*_prayer_filters(viewer))
         .order_by(CareCase.prayer_summary_at.desc(), CareCase.id.desc())
     ).all()
     summaries: list[PrayerSummary] = []
@@ -353,12 +376,17 @@ class LinkedCare:
     conversation_id: int | None
     care_id: int
     care_title: str
+    care_status: CareStatus
+    # The link itself, so the API can check the caller may open its source (rules 12, 36).
+    link: CareCaseLink
 
 
 def linked_cares(session: Session, viewer: CareLogViewer, report_ids: list[int]) -> list[LinkedCare]:
     """Which cares are linked to these reports, only those the caller can open (nothing otherwise)."""
     return [
         LinkedCare(
+            link=row.CareCaseLink,
+            care_status=row.care_status,
             report_id=row.report_id,
             kind=row.CareCaseLink.source_kind.value,
             member_id=row.CareCaseLink.source_member_id,

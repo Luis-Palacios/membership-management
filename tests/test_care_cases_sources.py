@@ -108,13 +108,14 @@ class TimelineAndLookupsTest(CareRoutesTestCase):
         )
         self.db.add(link)
         self.db.commit()
+        self.as_(self.elder, REPORT_ELDER)
         rows = self.client.get(f"/care-cases/linked?reportIds={report.id},999999").json()
         self.assertEqual(
             [
                 {
                     "reportId": report.id,
                     "anchor": {"type": "attendance", "memberId": self.pia.id, "guestId": None},
-                    "careCase": {"id": care_id, "title": "Pia is struggling"},
+                    "careCase": {"id": care_id, "title": "Pia is struggling", "status": "open"},
                 }
             ],
             rows,
@@ -142,6 +143,30 @@ class TimelineAndLookupsTest(CareRoutesTestCase):
         ).one()
         self.assertEqual({"linkId": link_id, "reason": "reportDeleted"}, event.data)
         self.assertEqual("user-elder", self.db.get_one(CareCase, care_id).last_activity_by_user_id)
+
+    def test_linked_lookup_omits_links_whose_source_the_caller_cannot_open(self) -> None:
+        care_id = self.started(visibility="allLeaders")
+        report = self.submitted_report()
+        self.db.flush()
+        self.db.add(
+            CareCaseLink(
+                care_case_id=care_id,
+                source_kind=CareLogSourceKind.ATTENDANCE,
+                source_report_id=report.id,
+                source_member_id=self.pia.id,
+                created_by_user_id="user-elder",
+            )
+        )
+        self.db.commit()
+        url = f"/care-cases/linked?reportIds={report.id}"
+        # Lena leads the report's group: she opens the care and the row it was linked from.
+        leader = {**LEADER, "smallGroupReports": ["view"]}
+        self.as_(self.lena, leader)
+        self.assertEqual([care_id], [r["careCase"]["id"] for r in self.client.get(url).json()])
+        # Luis leads another group: he opens the care (all leaders) but is told nothing about that row.
+        self.as_(self.luis, leader)
+        self.assertEqual(200, self.client.get(f"/care-cases/{care_id}").status_code)
+        self.assertEqual([], self.client.get(url).json())
 
     def test_removing_a_link_writes_an_event(self) -> None:
         self.as_(self.elder, REPORT_ELDER)
@@ -201,6 +226,18 @@ class OwnerOptionsTest(CareRoutesTestCase):
             self.assertEqual((503, "owners_unavailable"), (response.status_code, response.json()["code"]))
             self.assertEqual(201, self.start(owners=[]).status_code)
 
+    def test_adding_an_owner_is_503_when_auth_server_cannot_be_asked(self) -> None:
+        care_id = self.started()
+        self.db.commit()
+        with patch(OWNERS, side_effect=OwnersUnavailableError):
+            response = self.client.post(f"/care-cases/{care_id}/owners", json={"memberId": self.luis.id})
+        self.assertEqual((503, "owners_unavailable"), (response.status_code, response.json()["code"]))
+        # A caller who can't manage is told so before auth-server is asked at all.
+        self.as_(self.luis, LEADER)
+        with patch(OWNERS, side_effect=OwnersUnavailableError):
+            response = self.client.post(f"/care-cases/{care_id}/owners", json={"memberId": self.luis.id})
+        self.assertNotEqual(503, response.status_code)
+
     def test_the_answer_is_cached_for_a_minute(self) -> None:
         clear_cache()
         with patch("membership_management.api.care_owners.users_with_permissions", return_value=["a"]) as ask:
@@ -209,8 +246,12 @@ class OwnerOptionsTest(CareRoutesTestCase):
             self.assertEqual(1, ask.call_count)
             ask.assert_called_with(["care:view"])
         clear_cache()
-        with patch(
-            "membership_management.api.care_owners.users_with_permissions", side_effect=AuthServerUnavailable
-        ), self.assertRaises(OwnersUnavailableError):
+        with (
+            patch(
+                "membership_management.api.care_owners.users_with_permissions",
+                side_effect=AuthServerUnavailable,
+            ),
+            self.assertRaises(OwnersUnavailableError),
+        ):
             care_view_user_ids()
         clear_cache()
