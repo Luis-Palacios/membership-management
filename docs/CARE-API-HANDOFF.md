@@ -98,7 +98,7 @@ Keep the existing conventions:
 | 7. Access, create, read, edit, status, owners, read marks | ✅ | `b3bbf61` |
 | 8. Entries inside a care, check-ins, links, moving entries in | ✅ | `cda1ee8` |
 | 9. Care lists, counts, prayer summaries | ✅ | `7def598` |
-| 10. `care` timeline source and linked-care lookups | ⬜ | |
+| 10. `care` timeline source and linked-care lookups | ✅ | `1a75db9` |
 | 11. Owner options | ⬜ | |
 | 12. Docs (Part 2) | ⬜ | |
 

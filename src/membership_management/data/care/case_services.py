@@ -44,6 +44,7 @@ from membership_management.data.care.services import (
     validate_fields,
 )
 from membership_management.data.members.models import Member, MemberStatus
+from membership_management.data.members.queries import member_name_match
 from membership_management.data.query_helpers import all_as
 from membership_management.data.small_groups.models import ReportConversation
 from membership_management.data.small_groups.queries import people_query
@@ -330,6 +331,21 @@ def owner_members(
             raise CareLogInvalidError("owner", "Pick someone with an account who can follow cares.")
         result.append(member)
     return result
+
+
+OWNER_OPTIONS_LIMIT = 10
+
+
+def owner_options(session: Session, allowed_users: Collection[str], text: str) -> list[Member]:
+    """Rule 27: active members linked to a user who holds `care: view` (`allowed_users`, auth-server's
+    answer), whose name contains `text` when given, by name, at most 10."""
+    if not allowed_users:
+        return []
+    query = select(Member).where(Member.status == MemberStatus.ACTIVE, Member.user_id.in_(allowed_users))
+    text = text.strip()
+    if text:
+        query = query.where(member_name_match(text))
+    return list(session.scalars(query.order_by(Member.name, Member.id).limit(OWNER_OPTIONS_LIMIT)))
 
 
 # --- Writes -------------------------------------------------------------------------------------

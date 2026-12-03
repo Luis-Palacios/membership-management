@@ -69,6 +69,7 @@ from membership_management.data.care.case_services import (
     mark_read,
     move_preview,
     owner_members,
+    owner_options,
     remove_link,
     remove_owner,
     set_status,
@@ -381,6 +382,22 @@ def get_prayer_summaries(db: MembersSessionDep, ctx: CareContextDep) -> list[Car
         )
         for summary in prayer_summaries(db, ctx.viewer)
     ]
+
+
+@router.get(
+    "/owner-options",
+    name="care_owner_options",
+    description=(
+        "Who can be made an owner: active members whose account holds `care: view`, by name (at most 10); "
+        "503 `owners_unavailable` when auth-server can't be asked"
+    ),
+    dependencies=[_can_view],
+)
+def get_owner_options(
+    db: MembersSessionDep, q: Annotated[str, Query(max_length=100)] = ""
+) -> list[CareWhoSchema]:
+    allowed = allowed_owner_users(db)
+    return [CareWhoSchema(member_id=m.id, name=m.name) for m in owner_options(db, allowed, q)]
 
 
 @router.get(

@@ -4,14 +4,18 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
 from sqlalchemy import select
-from test_care_cases import ELDER, LEADER, CareRoutesTestCase
+from test_care_cases import ELDER, LEADER, OWNERS, CareRoutesTestCase
 
 from membership_management.api import rate_limit as rate_limit_module
+from membership_management.api.care_owners import OwnersUnavailableError, care_view_user_ids, clear_cache
 from membership_management.api.church_time import church_today
 from membership_management.data.care.models import CareCase, CareCaseEvent, CareCaseLink, CareLogSourceKind
+from membership_management.data.members.models import MemberStatus
 from membership_management.data.small_groups.models import SmallGroupReport, SmallGroupReportAttendance
+from membership_management.notifications.auth_server import AuthServerUnavailable
 
 REPORT_ELDER = {**ELDER, "smallGroupReports": ["view", "viewObservations", "delete"]}
 
@@ -159,3 +163,54 @@ class TimelineAndLookupsTest(CareRoutesTestCase):
         removed = self.client.delete(f"/care-cases/{care_id}/links/{links[0]['id']}")
         self.assertEqual([], removed.json()["links"])
         self.assertEqual(["started", "owners", "linked", "unlinked"], self.events(care_id))
+
+
+class OwnerOptionsTest(CareRoutesTestCase):
+    def test_options_are_active_members_with_care_view_by_name(self) -> None:
+        self.db.commit()  # the route releases its transaction before asking auth-server
+        rows = self.client.get("/care-cases/owner-options").json()
+        self.assertEqual(
+            ["Erin Elder", "Lena Leader", "Luis Leader"], [r["name"] for r in rows]
+        )  # Pia and Pablo hold no user in the allowed set
+        self.assertEqual(
+            [self.lena.id],
+            [r["memberId"] for r in self.client.get("/care-cases/owner-options?q=lena").json()],
+        )
+        self.assertEqual([], self.client.get("/care-cases/owner-options?q=zzz").json())
+
+    def test_inactive_members_are_left_out(self) -> None:
+        self.lena.status = MemberStatus.INACTIVE
+        self.db.commit()
+        names = [r["name"] for r in self.client.get("/care-cases/owner-options").json()]
+        self.assertNotIn("Lena Leader", names)
+
+    def test_at_most_ten(self) -> None:
+        users = {f"user-extra-{i}" for i in range(12)}
+        for user in users:
+            self.member(f"Extra {user}", user)
+        self.db.commit()
+        with patch(OWNERS, return_value=frozenset(users)):
+            self.assertEqual(10, len(self.client.get("/care-cases/owner-options").json()))
+
+    def test_unavailable_is_503_for_the_picker_and_for_owners(self) -> None:
+        self.db.commit()
+        with patch(OWNERS, side_effect=OwnersUnavailableError):
+            response = self.client.get("/care-cases/owner-options")
+            self.assertEqual((503, "owners_unavailable"), (response.status_code, response.json()["code"]))
+            response = self.start()
+            self.assertEqual((503, "owners_unavailable"), (response.status_code, response.json()["code"]))
+            self.assertEqual(201, self.start(owners=[]).status_code)
+
+    def test_the_answer_is_cached_for_a_minute(self) -> None:
+        clear_cache()
+        with patch("membership_management.api.care_owners.users_with_permissions", return_value=["a"]) as ask:
+            self.assertEqual(frozenset({"a"}), care_view_user_ids())
+            self.assertEqual(frozenset({"a"}), care_view_user_ids())
+            self.assertEqual(1, ask.call_count)
+            ask.assert_called_with(["care:view"])
+        clear_cache()
+        with patch(
+            "membership_management.api.care_owners.users_with_permissions", side_effect=AuthServerUnavailable
+        ), self.assertRaises(OwnersUnavailableError):
+            care_view_user_ids()
+        clear_cache()
