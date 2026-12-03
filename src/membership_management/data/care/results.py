@@ -75,6 +75,7 @@ class CareLogFields:
     text: str | None
     heard_from: str | None
     others: str | None
-    visibility: CareLogVisibility
+    # None exactly for an entry inside a care (rule 9).
+    visibility: CareLogVisibility | None
     people: list[PersonKey]
     participants: list[int]

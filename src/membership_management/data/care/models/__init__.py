@@ -1,3 +1,15 @@
+from membership_management.data.care.models.care_case import (
+    CareCase,
+    CareEventKind,
+    CareStatus,
+    CareVisibility,
+)
+from membership_management.data.care.models.care_case_event import CareCaseEvent
+from membership_management.data.care.models.care_case_link import CareCaseLink
+from membership_management.data.care.models.care_case_owner import CareCaseOwner
+from membership_management.data.care.models.care_case_person import CareCasePerson
+from membership_management.data.care.models.care_case_read import CareCaseRead
+from membership_management.data.care.models.care_case_revision import CareCaseRevision
 from membership_management.data.care.models.care_log_entry import (
     PLANNABLE_KINDS,
     CareLogEntry,
@@ -16,6 +28,14 @@ from membership_management.data.care.models.report_care_draft import ReportCareD
 
 __all__ = [
     "PLANNABLE_KINDS",
+    "CareCase",
+    "CareCaseEvent",
+    "CareCaseLink",
+    "CareCaseOwner",
+    "CareCasePerson",
+    "CareCaseRead",
+    "CareCaseRevision",
+    "CareEventKind",
     "CareLogEntry",
     "CareLogEntryNote",
     "CareLogEntryNoteRevision",
@@ -26,6 +46,8 @@ __all__ = [
     "CareLogSourceKind",
     "CareLogStatus",
     "CareLogVisibility",
+    "CareStatus",
+    "CareVisibility",
     "MeetingMode",
     "ReportCareDraft",
 ]

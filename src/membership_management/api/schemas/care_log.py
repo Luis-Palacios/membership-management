@@ -151,7 +151,8 @@ class CareLogEntrySchema(CamelModel):
     heard_from: str | None
     # Null only for a plan with no purpose.
     text: str | None
-    visibility: CareLogVisibility
+    # Null inside a care: the care's audience decides (rule 9).
+    visibility: CareLogVisibility | None
     # Only on a cancelled entry.
     cancel_reason: str | None
     author: CareLogAuthorSchema

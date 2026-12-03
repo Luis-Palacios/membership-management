@@ -97,6 +97,7 @@ class CareLogEntry(MemberManagementBase):
         # A plan may have no purpose, and cancelling it keeps it that way.
         CheckConstraint("status <> 'done' OR text IS NOT NULL", name="text_when_done"),
         CheckConstraint("(kind = 'meeting') = (meeting_mode IS NOT NULL)", name="meeting_mode_iff_meeting"),
+        CheckConstraint("(care_case_id IS NULL) = (visibility IS NOT NULL)", name="visibility_iff_no_care"),
         CheckConstraint("kind = 'heard' OR heard_from IS NULL", name="heard_from_only_when_heard"),
         CheckConstraint("char_length(heard_from) <= 200", name="heard_from_length"),
         CheckConstraint("char_length(others) <= 200", name="others_length"),
@@ -136,8 +137,12 @@ class CareLogEntry(MemberManagementBase):
     text: Mapped[str | None] = mapped_column(Text)
     heard_from: Mapped[str | None] = mapped_column(String(200))
     others: Mapped[str | None] = mapped_column(String(200))
-    # Null from stage 6 on for entries inside a care, which follow the care's audience (rule 9).
-    visibility: Mapped[CareLogVisibility] = mapped_column(_enum(CareLogVisibility, "visibility", 16))
+    # Null exactly for entries inside a care, which follow the care's audience (rule 9).
+    visibility: Mapped[CareLogVisibility | None] = mapped_column(_enum(CareLogVisibility, "visibility", 16))
+    # Cares are closed, never deleted, so no cascade: the foreign key restricts.
+    care_case_id: Mapped[int | None] = mapped_column(
+        ForeignKey("care_cases.id", ondelete="RESTRICT"), index=True
+    )
     author_user_id: Mapped[str] = mapped_column(String)
     # Always set: logging needs a linked member, and the member's name is what's shown.
     author_member_id: Mapped[int] = mapped_column(ForeignKey("members.id"), index=True)

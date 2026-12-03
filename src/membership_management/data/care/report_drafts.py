@@ -115,7 +115,8 @@ def payload_of(fields: CareLogFields) -> dict[str, Any]:
         "participants": list(fields.participants),
         "heardFrom": fields.heard_from,
         "text": fields.text,
-        "visibility": fields.visibility.value,
+        # A queued entry is never inside a care (Part 2 decisions 5), so it has a visibility.
+        "visibility": (fields.visibility or CareLogVisibility.LEADERS).value,
     }
 
 
