@@ -22,6 +22,7 @@ from membership_management.data.care.models import (
     CareLogEntryParticipant,
     CareLogEntryPerson,
     CareLogKind,
+    CareLogSourceKind,
     CareLogStatus,
     CareLogVisibility,
 )
@@ -209,6 +210,24 @@ def _about_person_in_group(small_group_id: int) -> ColumnElement[bool]:
             CareLogEntryPerson.member_id.in_(select(SmallGroupMember.member_id).where(*active)),
             CareLogEntryPerson.guest_id.in_(select(SmallGroupMember.guest_id).where(*active)),
         ),
+    )
+
+
+def care_log_report_query(viewer: CareLogViewer, report_id: int) -> Select:
+    """Rule 70: ids of the entries logged from this report's attendance rows or sections that the caller
+    sees, not cancelled or deleted, by date, then time (all-day first), then id."""
+    return (
+        select(CareLogEntry.id)
+        .where(
+            CareLogEntry.source_report_id == report_id,
+            CareLogEntry.source_kind.in_([CareLogSourceKind.ATTENDANCE, CareLogSourceKind.SECTION]),
+            CareLogEntry.deleted_at.is_(None),
+            CareLogEntry.status != CareLogStatus.CANCELLED,
+            care_log_visible_condition(viewer),
+        )
+        .order_by(
+            CareLogEntry.occurred_on, CareLogEntry.occurred_at_time.asc().nulls_first(), CareLogEntry.id
+        )
     )
 
 

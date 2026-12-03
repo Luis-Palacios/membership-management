@@ -29,6 +29,7 @@ from membership_management.data.care.models import (
 from membership_management.data.care.queries import (
     care_log_entry_visible_query,
     care_log_range_query,
+    care_log_report_query,
     care_people_search_query,
     coming_up_query,
     existing_members_query,
@@ -859,6 +860,12 @@ def coming_up(
     due_ids = {e.id for e in past_due}
 
     return past_due, [e for e in entries if e.id not in due_ids]
+
+
+def entries_of_report(session: Session, viewer: CareLogViewer, report_id: int) -> list[CareLogEntry]:
+    """Rule 70: the entries that came from this report, as far as the caller sees them. No paging: a
+    report has few."""
+    return load_entries(session, list(session.scalars(care_log_report_query(viewer, report_id))))
 
 
 def entries_in_range(

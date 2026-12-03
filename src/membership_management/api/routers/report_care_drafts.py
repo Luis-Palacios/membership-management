@@ -9,14 +9,15 @@ from sqlalchemy import select
 
 from membership_management.api.access import draft_viewer, report_visible_to, viewable_people
 from membership_management.api.care_access import CareContext, CareContextDep
-from membership_management.api.care_log import meeting_mode_from_api
-from membership_management.api.church_time import church_today
+from membership_management.api.care_log import entry_schemas, meeting_mode_from_api
+from membership_management.api.church_time import church_now, church_today
 from membership_management.api.coded_errors import CodedHTTPError
 from membership_management.api.current_member import CurrentMemberDep
 from membership_management.api.dependencies import MembersSessionDep
 from membership_management.api.jwt_auth import get_current_claims, require_permission
 from membership_management.api.rate_limit import default_user_rate_limit
 from membership_management.api.schemas.care_log import (
+    CareLogEntrySchema,
     CareLogParticipantSchema,
     CareLogPersonSchema,
     CarePersonRefSchema,
@@ -40,6 +41,7 @@ from membership_management.data.care.results import CareLogFields
 from membership_management.data.care.services import (
     CareLogInvalidError,
     PersonNotFoundError,
+    entries_of_report,
 )
 from membership_management.data.members.models import Member
 from membership_management.data.query_helpers import all_as
@@ -291,3 +293,29 @@ def delete_care_draft(
     except ReportSubmittedError as exc:
         raise _http_error(exc) from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# Not under the drafts' prefix, and `careLog: view` rather than `create`.
+report_care_log_router = APIRouter(
+    tags=["care-log"],
+    dependencies=[Depends(get_current_claims), Depends(default_user_rate_limit)],
+)
+
+
+@report_care_log_router.get(
+    "/small-group-reports/{report_id}/care-log",
+    name="list_report_care_log_entries",
+    description="The care log entries that came from a submitted report, as far as the caller sees them",
+    dependencies=[
+        Depends(require_permission("careLog", "view")),
+        Depends(require_permission("smallGroupReports", "view")),
+    ],
+)
+def get_report_care_log(
+    report_id: int, db: MembersSessionDep, ctx: CareContextDep
+) -> list[CareLogEntrySchema]:
+    report = _report_or_404(db, report_id, ctx)
+    if report.status != ReportStatus.SUBMITTED:
+        # A draft's entries are queued ones, the writer's own; there is nothing to list yet.
+        raise HTTPException(status_code=404, detail=f"Small group report with ID {report_id} not found.")
+    return entry_schemas(db, ctx, entries_of_report(db, ctx.viewer, report.id), now=church_now())

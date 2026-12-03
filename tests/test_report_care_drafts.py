@@ -13,7 +13,13 @@ from membership_management.api.church_time import church_today
 from membership_management.api.dependencies import get_members_db
 from membership_management.api.jwt_auth import AuthClaims, get_current_claims
 from membership_management.api.main import app
-from membership_management.data.care.models import CareLogEntry, CareLogSourceKind, ReportCareDraft
+from membership_management.data.care.models import (
+    CareLogEntry,
+    CareLogSourceKind,
+    CareLogStatus,
+    CareLogVisibility,
+    ReportCareDraft,
+)
 from membership_management.data.small_groups.models import (
     ReportStatus,
     SmallGroupMember,
@@ -306,6 +312,63 @@ class SubmitTest(_Base):
         response = self.submit()
         self.assertEqual(422, response.status_code)
         self.assertEqual("people", response.json()["reason"])
+
+
+class ReportCareLogTest(_Base):
+    @property
+    def care_log_url(self) -> str:
+        return f"/small-group-reports/{self.report.id}/care-log"
+
+    def test_a_draft_has_none_yet(self) -> None:
+        self.assertEqual(404, self.client.get(self.care_log_url).status_code)
+
+    def test_lists_the_entries_that_came_from_the_report_in_order(self) -> None:
+        self.queue(occurredOn=(church_today() + timedelta(days=5)).isoformat())
+        self.queue(kind="message", occurredOn=(church_today() + timedelta(days=2)).isoformat(), text="Hi")
+        self.as_(self.cora)
+        self.queue(
+            row={"memberId": self.ana.id},
+            people=[{"memberId": self.ana.id}],
+            kind="visit",
+            occurredOn=(church_today() + timedelta(days=2)).isoformat(),
+            occurredAtTime=None,
+        )
+        self.as_(self.lena)
+        self.assertEqual(200, self.submit().status_code)
+        # Not from this report, not from its rows or sections, and cancelled ones are never listed.
+        self.entry(self.lena, [self.beto])
+        cancelled = self.db.scalars(select(CareLogEntry).where(CareLogEntry.kind == "message")).one()
+        cancelled_copy = self.entry(self.lena, [self.beto], kind=cancelled.kind)
+        cancelled_copy.source_kind = CareLogSourceKind.ATTENDANCE
+        cancelled_copy.source_report_id = self.report.id
+        cancelled_copy.source_member_id = self.beto.id
+        cancelled_copy.status = CareLogStatus.CANCELLED
+        self.db.commit()
+
+        response = self.client.get(self.care_log_url)
+        self.assertEqual(200, response.status_code, response.text)
+        body = response.json()
+        self.assertEqual(["visit", "message", "call"], [e["kind"] for e in body])
+        self.assertEqual(self.report.id, body[0]["source"]["reportId"])
+        self.assertEqual("attendance", body[0]["source"]["kind"])
+
+    def test_only_what_the_caller_sees(self) -> None:
+        self.queue()
+        self.assertEqual(200, self.submit().status_code)
+        # Cora leads the group too, so a leaders entry about Beto is hers to see.
+        self.as_(self.cora)
+        self.assertEqual(1, len(self.client.get(self.care_log_url).json()))
+        # A private one by Lena is hidden from her, with no hint.
+        entry = self.db.scalars(select(CareLogEntry)).one()
+        entry.visibility = CareLogVisibility.PRIVATE
+        self.db.commit()
+        self.assertEqual([], self.client.get(self.care_log_url).json())
+        # Out of the report's group: the report doesn't exist for them.
+        self.as_(self.outsider)
+        self.assertEqual(404, self.client.get(self.care_log_url).status_code)
+        # Without `careLog: view`.
+        self.as_(self.lena, {**LEADER_PERMS, "careLog": []})
+        self.assertEqual(403, self.client.get(self.care_log_url).status_code)
 
 
 class CascadeTest(_Base):
