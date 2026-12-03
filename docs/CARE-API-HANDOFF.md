@@ -94,7 +94,7 @@ Keep the existing conventions:
 | PR review fixes (#84): report deleted before the lock is 404, viewers built under the lock (no `retry` reason), unused code, `ctx.member` | ✅ | the commit "Address the #84 review notes" |
 | **Part 2, branch `feature/care`** (spec rules 14–40, plus 3, 8, 9, 13, 47–72 where they meet) | | |
 | 0. Handoff brought up to date (*Part 2 decisions*) | ✅ | the commit "Update the care Part 2 handoff" |
-| 6. Migration, models, seed (care) | ⬜ | |
+| 6. Migration, models, seed (care) | ✅ | `2565927` |
 | 7. Access, create, read, edit, status, owners, read marks | ⬜ | |
 | 8. Entries inside a care, check-ins, links, moving entries in | ⬜ | |
 | 9. Care lists, counts, prayer summaries | ⬜ | |

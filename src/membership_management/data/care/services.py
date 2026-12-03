@@ -14,6 +14,7 @@ from membership_management.data.care.access_rules import (
 )
 from membership_management.data.care.models import (
     PLANNABLE_KINDS,
+    CareCaseLink,
     CareLogEntry,
     CareLogEntryNote,
     CareLogEntryNoteRevision,
@@ -460,9 +461,9 @@ def resolve_source(session: Session, source: SourceInput) -> SourceRef:
     return _source_ref(CareLogSourceKind.CONVERSATION, report, observation=True)
 
 
-def source_refs(session: Session, entries: Sequence[CareLogEntry]) -> dict[int, SourceRef]:
-    """The source of each entry that has one, by entry id: two queries at most. A source that was
-    deleted (its ids went null) is `exists=False`."""
+def source_refs(session: Session, entries: Sequence[CareLogEntry | CareCaseLink]) -> dict[int, SourceRef]:
+    """The source of each entry (or care link: the same source columns) that has one, by its id: two
+    queries at most. A source that was deleted (its ids went null) is `exists=False`."""
     wanted = [e for e in entries if e.source_kind is not None]
     if not wanted:
         return {}

@@ -55,6 +55,8 @@ def care_context(
         guests_full=guest_scope.full,
         guest_group_ids=guest_scope.group_ids,
         member_id=member.id if member is not None else None,
+        care_all=has_permission(claims, "care", "all"),
+        care_view=has_permission(claims, "care", "view"),
     )
     return CareContext(
         claims=claims,

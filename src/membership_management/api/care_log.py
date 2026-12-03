@@ -58,7 +58,7 @@ def source_visible(ref: SourceRef, ctx: CareContext) -> bool:
     return ctx.group_scope is not None and ctx.group_scope.includes(ref.group_id)
 
 
-def _source_schema(ref: SourceRef, ctx: CareContext) -> CareLogSourceSchema:
+def source_schema(ref: SourceRef, ctx: CareContext) -> CareLogSourceSchema:
     if not ref.exists:
         return CareLogSourceSchema(
             kind=ref.kind,
@@ -139,7 +139,7 @@ def entry_schemas(
                 visibility=entry.visibility,
                 cancel_reason=entry.cancel_reason,
                 author=CareLogAuthorSchema(member_id=entry.author_member_id, name=entry.author.name),
-                source=_source_schema(ref, ctx) if ref is not None else None,
+                source=source_schema(ref, ctx) if ref is not None else None,
                 past_due=entry.status == CareLogStatus.PLANNED
                 and plan_past_due(entry.occurred_on, entry.occurred_at_time, now),
                 can_edit=can_write and mine,

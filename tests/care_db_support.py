@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import unittest
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from typing import TYPE_CHECKING
 
 from sqlalchemy import create_engine, select
@@ -20,15 +20,20 @@ from sqlalchemy.orm import Session
 from membership_management.data import models as _models  # noqa: F401  (registers every table)
 from membership_management.data.care.access_rules import CareLogViewer
 from membership_management.data.care.models import (
+    CareCase,
+    CareCaseOwner,
+    CareCasePerson,
     CareLogEntry,
     CareLogEntryParticipant,
     CareLogEntryPerson,
     CareLogKind,
     CareLogStatus,
     CareLogVisibility,
+    CareStatus,
+    CareVisibility,
     MeetingMode,
 )
-from membership_management.data.care.queries import care_log_visible_condition
+from membership_management.data.care.queries import care_log_visible_condition, care_visible_condition
 from membership_management.data.guests.models import Guest
 from membership_management.data.members.models import Member
 from membership_management.data.small_groups.models import (
@@ -182,6 +187,9 @@ class CareDbTestCase(unittest.TestCase):
         sees_all: bool = False,
         can_view: bool = True,
         group_ids: Sequence[int] = (),
+        care_all: bool = False,
+        care_view: bool = False,
+        guest_group_ids: Sequence[int] = (),
     ) -> CareLogViewer:
         """The caller as `api/care_access.py` would build them: a leader's members scope is the groups
         they lead."""
@@ -192,9 +200,78 @@ class CareDbTestCase(unittest.TestCase):
             members_full=False,
             member_group_ids=frozenset(group_ids),
             guests_full=False,
-            guest_group_ids=frozenset(),
+            guest_group_ids=frozenset(guest_group_ids),
             member_id=member.id,
+            care_all=care_all,
+            care_view=care_view,
         )
+
+    def care(
+        self,
+        starter: Member,
+        about: Sequence[Member] = (),
+        *,
+        about_guests: Sequence[Guest] = (),
+        owners: Sequence[Member] = (),
+        visibility: CareVisibility = CareVisibility.PEOPLES_LEADERS,
+        status: CareStatus = CareStatus.OPEN,
+        urgent: bool = False,
+        check_in: date | None = None,
+        title: str = "A care",
+    ) -> CareCase:
+        """A care written directly (the routes' own rules are tested through them)."""
+        closed = status == CareStatus.CLOSED
+        now = datetime.now(UTC)
+        care = CareCase(
+            title=title,
+            description="what is going on",
+            status=status,
+            urgent=urgent,
+            visibility=visibility,
+            next_check_in_on=None if closed else (check_in or now.date() + timedelta(days=14)),
+            started_by_user_id=starter.user_id or f"user-{starter.id}",
+            started_by_member_id=starter.id,
+            last_activity_by_user_id=starter.user_id or f"user-{starter.id}",
+            closed_at=now if closed else None,
+            closed_by_user_id=starter.user_id if closed else None,
+            closing_note="done" if closed else None,
+            people=[
+                *(CareCasePerson(member_id=m.id) for m in about),
+                *(CareCasePerson(guest_id=g.id) for g in about_guests),
+            ],
+            owners=[
+                CareCaseOwner(
+                    member_id=m.id,
+                    user_id=m.user_id or f"user-{m.id}",
+                    added_by_user_id=starter.user_id or f"user-{starter.id}",
+                )
+                for m in owners
+            ],
+        )
+        self.db.add(care)
+        self.db.flush()
+        return care
+
+    def care_entry(
+        self,
+        care: CareCase,
+        author: Member,
+        *,
+        about: Sequence[Member] = (),
+        participants: Sequence[Member] = (),
+        status: CareLogStatus = CareLogStatus.DONE,
+        deleted: bool = False,
+    ) -> CareLogEntry:
+        """An entry inside a care (no visibility of its own, rule 9), written directly."""
+        entry = self.entry(author, about, participants=participants, status=status, deleted=deleted)
+        entry.care_case_id = care.id
+        entry.visibility = None
+        self.db.flush()
+        return entry
+
+    def open_ids(self, viewer: CareLogViewer) -> set[int]:
+        """The cares the viewer can open, by the access function's SQL."""
+        return set(self.db.scalars(select(CareCase.id).where(care_visible_condition(viewer))))
 
     def visible_ids(self, viewer: CareLogViewer) -> set[int]:
         return set(

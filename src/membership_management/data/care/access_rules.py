@@ -30,6 +30,10 @@ class CareLogViewer:
     guest_group_ids: frozenset[int]
     # The caller's own member, for "with whom" (None when the account isn't linked to a member).
     member_id: int | None = None
+    # Part 2 (rule 18): `care: all` opens every care, `care: view` the ones its audience reaches. The scopes
+    # above decide "a person of the care in scope", so the one object answers both questions.
+    care_all: bool = False
+    care_view: bool = False
 
 
 def participant_needs_scope(

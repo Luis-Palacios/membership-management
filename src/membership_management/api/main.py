@@ -26,6 +26,7 @@ from membership_management.api.middleware import (
 )
 from membership_management.api.routers import (
     applications,
+    care_cases,
     care_log,
     guests,
     internal,
@@ -111,6 +112,7 @@ app.include_router(guests.router)
 app.include_router(small_group_reports.router)
 app.include_router(report_conversations.router)
 app.include_router(care_log.router)
+app.include_router(care_cases.router)
 app.include_router(report_care_drafts.router)
 app.include_router(report_care_drafts.report_care_log_router)
 app.include_router(internal.router)

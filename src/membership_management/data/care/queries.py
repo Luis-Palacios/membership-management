@@ -18,6 +18,9 @@ from sqlalchemy.orm import InstrumentedAttribute
 
 from membership_management.data.care.access_rules import CareLogViewer
 from membership_management.data.care.models import (
+    CareCase,
+    CareCaseOwner,
+    CareCasePerson,
     CareLogEntry,
     CareLogEntryParticipant,
     CareLogEntryPerson,
@@ -25,6 +28,7 @@ from membership_management.data.care.models import (
     CareLogSourceKind,
     CareLogStatus,
     CareLogVisibility,
+    CareVisibility,
 )
 from membership_management.data.guests.models import Guest, GuestStatus
 from membership_management.data.guests.queries import guest_name_match
@@ -74,14 +78,84 @@ def guest_in_scope_condition(
     )
 
 
+def care_visible_condition(viewer: CareLogViewer) -> ColumnElement[bool]:
+    """Rule 18, over `care_cases`: who can open a care. The one definition; every route, list, count, the
+    timeline source, the linked lookups and the entries inside a care use it. `care: all` opens every
+    care; otherwise `care: view` and one of: an owner; `peoplesLeaders` with a person of the care in the
+    caller's members / guests scope; `allLeaders`. For those last two the person never sees it (rule 43,
+    as rule 8): a care with the caller's own member among its people is not opened through them. An
+    owner is an explicit grant and `care: all` sees everything, as `careLog: all` does."""
+    if viewer.care_all:
+        return true()
+    if not viewer.care_view:
+        return false()
+    owner = exists().where(CareCaseOwner.care_case_id == CareCase.id, CareCaseOwner.user_id == viewer.user_id)
+    person_in_scope = exists().where(
+        CareCasePerson.care_case_id == CareCase.id,
+        or_(
+            and_(
+                CareCasePerson.member_id.is_not(None),
+                member_in_scope_condition(viewer, CareCasePerson.member_id),
+            ),
+            and_(
+                CareCasePerson.guest_id.is_not(None),
+                guest_in_scope_condition(viewer, CareCasePerson.guest_id),
+            ),
+        ),
+    )
+    audience = or_(
+        and_(CareCase.visibility == CareVisibility.PEOPLES_LEADERS, person_in_scope),
+        CareCase.visibility == CareVisibility.ALL_LEADERS,
+    )
+    if viewer.member_id is not None:
+        about_me = exists().where(
+            CareCasePerson.care_case_id == CareCase.id, CareCasePerson.member_id == viewer.member_id
+        )
+        audience = and_(audience, ~about_me)
+    return or_(owner, audience)
+
+
+def care_can_open_query(viewer: CareLogViewer, care_id: int) -> Select:
+    """One row when the care exists and the caller can open it (rule 19: otherwise it isn't there)."""
+    return select(CareCase.id).where(CareCase.id == care_id, care_visible_condition(viewer))
+
+
 def care_log_visible_condition(viewer: CareLogViewer) -> ColumnElement[bool]:
-    """Rule 8 with rule 3, over `care_log_entries` (deleted entries are the caller's to filter):
-    `careLog: all` sees every entry, the author their own, a participant (the viewer's member is in
-    "with whom") the entries they are named on, `leaders` and `private` alike and with or without
-    `careLog: view` (the routes ask for that), and `careLog: view` the `leaders` entries with at least one
-    of their people in the caller's members or guests scope. Except for `careLog: all` and the author, an
-    entry about the viewer's own member is never seen. The one definition; lists, the timeline and the
-    single-entry check all use it."""
+    """Rule 8 with rules 3 and 9, over `care_log_entries` (deleted entries are the caller's to filter).
+    An entry outside any care: `careLog: all` sees every entry, the author their own, a participant (the
+    viewer's member is in "with whom") the entries they are named on, `leaders` and `private` alike and
+    with or without `careLog: view` (the routes ask for that), and `careLog: view` the `leaders` entries
+    with at least one of their people in the caller's members or guests scope. Except for `careLog: all`
+    and the author, an entry about the viewer's own member is never seen. An entry **inside** a care
+    follows the care's audience (rule 18): `care: all`, its author, or (not about the viewer's own
+    member) a participant or whoever can open the care; `careLog: all` alone doesn't open it. The one
+    definition; lists, the timeline and the single-entry check all use it."""
+    in_care = CareLogEntry.care_case_id.is_not(None)
+    return or_(
+        and_(~in_care, _standalone_entry_visible(viewer)),
+        and_(in_care, _in_care_entry_visible(viewer)),
+    )
+
+
+def _in_care_entry_visible(viewer: CareLogViewer) -> ColumnElement[bool]:
+    if viewer.care_all:
+        return true()
+    own = CareLogEntry.author_user_id == viewer.user_id
+    opens = exists().where(CareCase.id == CareLogEntry.care_case_id, care_visible_condition(viewer))
+    if viewer.member_id is None:
+        return or_(own, opens)
+    named = exists().where(
+        CareLogEntryParticipant.entry_id == CareLogEntry.id,
+        CareLogEntryParticipant.member_id == viewer.member_id,
+    )
+    about_me = exists().where(
+        CareLogEntryPerson.entry_id == CareLogEntry.id, CareLogEntryPerson.member_id == viewer.member_id
+    )
+    return or_(own, and_(or_(named, opens), ~about_me))
+
+
+def _standalone_entry_visible(viewer: CareLogViewer) -> ColumnElement[bool]:
+    """Rule 8 with rule 3 for an entry outside any care (see `care_log_visible_condition`)."""
     if viewer.sees_all:
         return true()
     own = CareLogEntry.author_user_id == viewer.user_id
