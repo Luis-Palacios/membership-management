@@ -66,9 +66,7 @@ class CareLogSourceKind(StrEnum):
 
 
 # Kinds that may be planned (rule 6); the others are always done.
-PLANNABLE_KINDS = frozenset(
-    {CareLogKind.CALL, CareLogKind.MESSAGE, CareLogKind.MEETING, CareLogKind.VISIT}
-)
+PLANNABLE_KINDS = frozenset({CareLogKind.CALL, CareLogKind.MESSAGE, CareLogKind.MEETING, CareLogKind.VISIT})
 
 
 def _enum(enum: type[StrEnum], name: str, length: int) -> Enum:

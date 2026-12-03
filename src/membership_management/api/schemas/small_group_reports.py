@@ -305,6 +305,13 @@ class ReportDetailSchema(CamelModel):
     last_edited_at: datetime | None
 
 
+class ReportSubmittedSchema(ReportDetailSchema):
+    """What `POST /small-group-reports/{id}/submit` returns: the report, plus how many care log entries the
+    submit created for the caller from their queued entries (care spec rule 69). Only that route has it."""
+
+    care_entries_created: int
+
+
 class ReportListGroupSchema(CamelModel):
     id: int
     name: str

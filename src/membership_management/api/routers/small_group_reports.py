@@ -3,6 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, status
 from fastapi.exceptions import RequestValidationError
+from sqlalchemy.orm import Session
 
 from membership_management.api.access import (
     GuestScope,
@@ -18,6 +19,7 @@ from membership_management.api.access import (
     report_visible_to,
     sees_all_observations,
 )
+from membership_management.api.care_access import viewer_of_writer
 from membership_management.api.church_time import church_today
 from membership_management.api.coded_errors import CodedHTTPError
 from membership_management.api.current_member import CurrentMemberDep
@@ -63,6 +65,7 @@ from membership_management.api.schemas.small_group_reports import (
     ReportStarterNameSchema,
     ReportStillToReportSchema,
     ReportSubmitBodySchema,
+    ReportSubmittedSchema,
     ReportSummaryItemSchema,
     ReportTotalsSchema,
     ReportWeekSchema,
@@ -77,6 +80,11 @@ from membership_management.api.schemas.small_group_reports import (
     WeekLeaderSchema,
     WeekReportSchema,
     WeekSmallGroupSchema,
+)
+from membership_management.data.care.report_drafts import (
+    QueuedEntryFailure,
+    create_queued_entries,
+    queue_writers,
 )
 from membership_management.data.small_groups.conversation_services import get_section_conversations
 from membership_management.data.small_groups.models import SmallGroup, SmallGroupReport
@@ -920,8 +928,20 @@ def post_submit_small_group_report(
     member_scope: MemberScopeDep,
     guest_scope: GuestScopeDep,
     background_tasks: BackgroundTasks,
-) -> ReportDetailSchema:
+) -> ReportSubmittedSchema:
     report = _report_or_404(db, report_id, scope)
+    # Care spec rule 68: queued care entries become entries as their writers, in this transaction. Their
+    # viewers are built first (queries, outside the submit's own work) from each writer's stored perms.
+    viewers = {
+        user_id: viewer_of_writer(db, user_id, member_id, perms)
+        for user_id, member_id, perms in queue_writers(db, report.id)
+    }
+    created_by: list[str] = []  # the author (`sub`) of each entry created
+
+    def create_queued(session: Session, locked: SmallGroupReport) -> None:
+        entries = create_queued_entries(session, locked, viewers, today=church_today())
+        created_by.extend(entry.author_user_id for entry in entries)
+
     try:
         _report, event_id = submit_report(
             db,
@@ -929,7 +949,19 @@ def post_submit_small_group_report(
             version=body.version,
             caller_member_id=scope.member_id,
             caller_is_scoped=not scope.full,
+            before_submit=create_queued,
         )
+    except QueuedEntryFailure as exc:
+        person_ref = {"memberId" if exc.person[0] == "member" else "guestId": exc.person[1]}
+        raise CodedHTTPError(
+            422,
+            exc.detail,
+            "care_draft",
+            draftId=exc.draft_id,
+            writer={"memberId": exc.writer_member_id, "name": exc.writer_name},
+            person={**person_ref, "name": exc.person_name},
+            reason=exc.reason,
+        ) from exc
     except (
         ReportAlreadySubmittedError,
         SmallGroupClosedError,
@@ -947,7 +979,13 @@ def post_submit_small_group_report(
         background_tasks.add_task(run_fast_path, event_id)
     # Not through the visibility check: someone who started the draft and no longer leads the group loses
     # sight of the report the moment it is submitted, and still gets back what they just submitted.
-    return _detail_of(db, report, scope, claims, member_scope, guest_scope)
+    detail = _detail_of(db, report, scope, claims, member_scope, guest_scope)
+    # `model_construct` keeps which fields were set, so rule 9's omitted observation keys stay omitted.
+    return ReportSubmittedSchema.model_construct(
+        _fields_set={*detail.model_fields_set, "care_entries_created"},
+        **{name: getattr(detail, name) for name in detail.model_fields_set},
+        care_entries_created=created_by.count(claims.sub),
+    )
 
 
 @router.delete(

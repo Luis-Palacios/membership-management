@@ -533,6 +533,19 @@ def create_entry(
     fields = validate_fields(fields, today=today, previous=None)
     check_people(session, viewer, fields.people)
     check_participants(session, fields.participants)
+    entry = build_entry(
+        fields, author_user_id=author_user_id, author_member_id=author_member_id, source=source
+    )
+    session.add(entry)
+    session.commit()
+    return _reloaded(session, entry.id)
+
+
+def build_entry(
+    fields: CareLogFields, *, author_user_id: str, author_member_id: int, source: SourceInput | None
+) -> CareLogEntry:
+    """The entry for already validated `fields`, not added to any session (`create_entry` commits it;
+    the submit of a report with queued entries adds many in its own transaction)."""
     entry = CareLogEntry(
         kind=fields.kind,
         status=fields.status,
@@ -550,9 +563,7 @@ def create_entry(
     )
     if source is not None:
         _apply_source(entry, source)
-    session.add(entry)
-    session.commit()
-    return _reloaded(session, entry.id)
+    return entry
 
 
 def fields_of(entry: CareLogEntry) -> CareLogFields:

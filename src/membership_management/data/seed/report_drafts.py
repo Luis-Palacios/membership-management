@@ -66,25 +66,25 @@ def _replace_with_draft(
     leader_id = next(p.member_id for p in roster if p.role == SmallGroupRole.LEADER)
     started_at = datetime.combine(meeting_date, time(19, 30), MANAGUA_TZ)
     draft = SmallGroupReport(
-            small_group=group,
-            meeting_date=meeting_date,
-            address=group.meeting_address,
-            status=ReportStatus.DRAFT,
-            version=saves,
-            started_by_member_id=leader_id,
-            started_at=started_at,
-            last_edited_by_member_id=leader_id if saves > 1 else None,
-            last_edited_at=started_at + timedelta(minutes=20) if saves > 1 else None,
-            attendances=[
-                SmallGroupReportAttendance(
-                    member_id=person.member_id,
-                    guest_id=person.guest_id,
-                    attended_group=True if group_answers is None or index < group_answers else None,
-                    attended_church=True if index < church_answers else None,
-                )
-                for index, person in enumerate(roster)
-            ],
-        )
+        small_group=group,
+        meeting_date=meeting_date,
+        address=group.meeting_address,
+        status=ReportStatus.DRAFT,
+        version=saves,
+        started_by_member_id=leader_id,
+        started_at=started_at,
+        last_edited_by_member_id=leader_id if saves > 1 else None,
+        last_edited_at=started_at + timedelta(minutes=20) if saves > 1 else None,
+        attendances=[
+            SmallGroupReportAttendance(
+                member_id=person.member_id,
+                guest_id=person.guest_id,
+                attended_group=True if group_answers is None or index < group_answers else None,
+                attended_church=True if index < church_answers else None,
+            )
+            for index, person in enumerate(roster)
+        ],
+    )
     session.add(draft)
     session.flush()
     return draft

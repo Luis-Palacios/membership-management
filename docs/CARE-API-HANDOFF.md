@@ -83,7 +83,7 @@ Keep the existing conventions:
 | PR review fixes (#83): fresh participants under the lock; no note write on a deleted entry; notes only for done entries | ✅ | the commit "Address the #83 review notes" |
 | **Part 1d, branch `feature/care-log-from-report`** (planned messages, care from the report editor; spec rules 6, 48, 64–72) | | |
 | 0. Handoff (this section) | ✅ | the commit "Add the Part 1d handoff (care from the report editor)" |
-| 1d.1 Migration, models, seed (planned messages, `report_care_drafts`) | ⬜ | |
+| 1d.1 Migration, models, seed (planned messages, `report_care_drafts`) | ✅ | `cdd38dd` |
 | 1d.2 Queued entries and the submit | ⬜ | |
 | 1d.3 A report's entries | ⬜ | |
 | 1d.4 Docs (Part 1d) | ⬜ | |

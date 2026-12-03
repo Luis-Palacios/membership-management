@@ -1,5 +1,5 @@
 import unicodedata
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import date, datetime, timedelta
 from typing import Literal, NamedTuple
 
@@ -746,10 +746,13 @@ def submit_report(
     version: int,
     caller_member_id: int | None,
     caller_is_scoped: bool,
+    before_submit: Callable[[Session, SmallGroupReport], object] | None = None,
 ) -> tuple[SmallGroupReport, int | None]:
     """Turn a draft into a submitted report, one way (report auto-save rule 5). The caller's member
     becomes the submitter, with the same checks as filing a report. Also returns the id of the report
-    submitted event it wrote, if any (for the fast path)."""
+    submitted event it wrote, if any (for the fast path). `before_submit` runs after those checks and
+    before the status changes, in the same transaction and without committing: the care log's queued
+    entries (care spec rule 68) become entries there; whatever it raises leaves the report a draft."""
     _lock_for_write(session, report)
     if report.status != ReportStatus.DRAFT:
         raise ReportAlreadySubmittedError
@@ -771,6 +774,8 @@ def submit_report(
         raise AttendanceMismatchError
     if any(a.attended_group is None or a.attended_church is None for a in report.attendances):
         raise ReportIncompleteError
+    if before_submit is not None:
+        before_submit(session, report)
     report.status = ReportStatus.SUBMITTED
     report.submitted_by_member_id = caller_member_id
     report.submitted_at = func.now()

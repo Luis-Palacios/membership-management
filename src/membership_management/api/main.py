@@ -32,6 +32,7 @@ from membership_management.api.routers import (
     me,
     members,
     people,
+    report_care_drafts,
     report_conversations,
     small_group_reports,
     small_groups,
@@ -110,6 +111,7 @@ app.include_router(guests.router)
 app.include_router(small_group_reports.router)
 app.include_router(report_conversations.router)
 app.include_router(care_log.router)
+app.include_router(report_care_drafts.router)
 app.include_router(internal.router)
 
 

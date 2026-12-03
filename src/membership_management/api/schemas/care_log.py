@@ -198,6 +198,50 @@ class CareLogComingUpSchema(CamelModel):
     upcoming: list[CareLogEntrySchema]
 
 
+class ReportCareDraftFieldsSchema(CamelModel):
+    """A queued entry's fields: `POST /care-log`'s body without `source` (care spec rule 65). Checked the
+    same way, with the same 422 codes."""
+
+    kind: CareLogKind
+    status: CareLogStatus = CareLogStatus.DONE
+    meeting_mode: MeetingModeValue | None = None
+    occurred_on: date
+    occurred_at_time: ClockTime | None = None
+    people: list[CarePersonRefSchema]
+    others: str | None = None
+    participants: list[int] = Field(default_factory=list)
+    heard_from: str | None = None
+    text: str | None = None
+    visibility: CareLogVisibility = CareLogVisibility.LEADERS
+
+
+class ReportCareDraftCreateSchema(ReportCareDraftFieldsSchema):
+    """The fields plus the attendance row it is queued from: exactly one of `memberId` and `guestId`."""
+
+    row: CarePersonRefSchema
+
+
+class ReportCareDraftSchema(CamelModel):
+    """An entry queued from a draft report's attendance row. Only its writer ever receives it."""
+
+    id: int
+    # `{ "memberId": 31 }` or `{ "guestId": 4 }`.
+    row: dict[str, int]
+    kind: CareLogKind
+    status: CareLogStatus
+    meeting_mode: MeetingModeValue | None
+    occurred_on: date
+    occurred_at_time: ClockTime | None
+    text: str | None
+    heard_from: str | None
+    others: str | None
+    visibility: CareLogVisibility
+    people: list[CareLogPersonSchema]
+    participants: list[CareLogParticipantSchema]
+    created_at: datetime
+    updated_at: datetime
+
+
 class CarePersonSearchRowSchema(CamelModel):
     """Only what tells people apart, like the tag search: no email, address, notes or attendance."""
 

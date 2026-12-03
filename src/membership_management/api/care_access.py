@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import Depends
+from sqlalchemy.orm import Session
 
 from membership_management.api.access import (
     GuestScope,
@@ -12,6 +13,9 @@ from membership_management.api.access import (
     MemberScopeDep,
     OptionalSmallGroupScopeDep,
     conversation_group_ids,
+    get_guest_scope,
+    get_member_scope,
+    get_optional_small_group_scope,
 )
 from membership_management.api.current_member import CurrentMemberDep
 from membership_management.api.jwt_auth import AuthClaims, CurrentClaimsDep, has_permission
@@ -61,6 +65,21 @@ def care_context(
         group_scope=group_scope,
         observation_groups=conversation_group_ids(claims, group_scope),
     )
+
+
+def viewer_of_writer(db: Session, user_id: str, member_id: int, perms: dict[str, list[str]]) -> CareLogViewer:
+    """A queued entry's writer as the care log would see them, for the submit (care spec rule 68): the
+    permissions they had when they last saved it, the scopes they have today (the same helpers the
+    request dependencies use)."""
+    claims = AuthClaims(sub=user_id, role="", perms=perms)
+    member = db.get(Member, member_id)
+    return care_context(
+        claims,
+        member,
+        get_member_scope(claims, member, db),
+        get_guest_scope(claims, member, db),
+        get_optional_small_group_scope(claims, member, db),
+    ).viewer
 
 
 def get_care_context(
