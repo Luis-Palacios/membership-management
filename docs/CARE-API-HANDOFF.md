@@ -103,6 +103,7 @@ Keep the existing conventions:
 | 12. Docs (Part 2) | ✅ | `352d873` |
 | Review fixes (Part 2): linked lookup status and source visibility, rule 43 owners, ownership through the account link, prayer about the caller, stubs, list order | ✅ | `eb69d22` |
 | Second review fixes (Part 2): the manage-first owner test reaches its check; *For the other repos* lists the new codes and rule 43 | ✅ | the commit "Address the second care Part 2 review" |
+| PR review fixes (#85): the care's people never see its entries through *With*; no query per row on the list; `grantsAccess` from the reloaded detail | ✅ | the commit "Address the #85 review notes" |
 
 ### Decisions and deviations
 
@@ -623,6 +624,11 @@ match).
 27. **Review fixes, small.** A null `urgent` is 422 `urgent`; `prayer_summaries` loads `prayer_summary_by`
     in the same query; tests added for a queued entry with `careCaseId` (422 `care_case`), `careLog: all`
     moving an entry that isn't theirs, and 503 on `POST .../owners`.
+28. **PR #85 review.** Inside a care an entry's people are optional, so "about the viewer" also counts the
+    **care's** people: a care's person named in *With* on an entry with no people still doesn't see it
+    (rule 43), and `POST /care-log/audience` never reports them as gaining it. The list loads each latest
+    entry's author and event's member with the row (no query per care). `grantsAccess` on `POST
+    .../owners` comes from the detail read after the write.
 
 ---
 

@@ -153,6 +153,12 @@ class EntriesInsideACareTest(CareDbTestCase):
         self.assertNotIn(about_l2.id, self.ids(self.viewer(self.l2, care_view=True)))
         self.assertIn(self.inside.id, self.ids(self.viewer(self.l2, care_view=True)))
 
+    def test_naming_the_care_person_on_an_entry_with_no_people_does_not_show_it(self) -> None:
+        # People are optional inside a care (rule 9); the care's own people still never see it (rule 43).
+        about_the_care = self.care_entry(self.care_, self.elder, participants=[self.p1])
+        self.assertNotIn(about_the_care.id, self.ids(self.viewer(self.p1, care_view=True)))
+        self.assertIn(about_the_care.id, self.ids(self.viewer(self.elder, care_view=True)))
+
 
 def _period(member: Member, group: SmallGroup) -> SmallGroupMember:
     return SmallGroupMember.for_group(

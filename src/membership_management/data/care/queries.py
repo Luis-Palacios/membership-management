@@ -159,8 +159,16 @@ def _in_care_entry_visible(viewer: CareLogViewer) -> ColumnElement[bool]:
         CareLogEntryParticipant.entry_id == CareLogEntry.id,
         CareLogEntryParticipant.member_id == viewer.member_id,
     )
-    about_me = exists().where(
-        CareLogEntryPerson.entry_id == CareLogEntry.id, CareLogEntryPerson.member_id == viewer.member_id
+    # About the viewer through the entry's own people or, since people are optional inside a care, the
+    # care's (rule 43): being named in "with whom" never opens an entry of a care about yourself.
+    about_me = or_(
+        exists().where(
+            CareLogEntryPerson.entry_id == CareLogEntry.id, CareLogEntryPerson.member_id == viewer.member_id
+        ),
+        exists().where(
+            CareCasePerson.care_case_id == CareLogEntry.care_case_id,
+            CareCasePerson.member_id == viewer.member_id,
+        ),
     )
     return or_(own, and_(or_(named, opens), ~about_me))
 

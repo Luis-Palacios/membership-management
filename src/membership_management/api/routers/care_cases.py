@@ -614,7 +614,6 @@ def post_owner(
 ) -> CareOwnerChangeSchema:
     care = open_or_404(db, care_id, ctx)
     actor_id = linked_member(member).id
-    grants_access = care.visibility != CareVisibility.ALL_LEADERS
     try:
         # Manage first (403 `owner`): a non-manager gets neither a validation answer nor an auth-server call.
         if not is_manager(ctx.viewer, care):
@@ -625,6 +624,8 @@ def post_owner(
     except (CareLogInvalidError, CareConflictError, CareForbiddenError, CareNotFoundError) as exc:
         raise http_error(exc) from exc
     detail = detail_of(db, ctx, care_id)
+    # From the detail read after the write, so the flag always matches the visibility it returns.
+    grants_access = detail.visibility != CareVisibility.ALL_LEADERS
     return CareOwnerChangeSchema(
         **{name: getattr(detail, name) for name in detail.model_fields_set}, grants_access=grants_access
     )

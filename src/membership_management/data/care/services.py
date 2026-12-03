@@ -263,11 +263,16 @@ def participants_gaining_in_care(
     caller_member_id: int | None,
 ) -> list[int] | None:
     """Rules 3 and 9 for an entry inside a care: a participant gains it when they couldn't open the care
-    themselves (rule 18, with their own permissions). Never the caller, one of the entry's people, nor a
-    member with no user or one auth-server doesn't know. None when the permissions couldn't be had."""
+    themselves (rule 18, with their own permissions). Never the caller, one of the entry's or the care's
+    people (rule 43: they never see it), nor a member with no user or one auth-server doesn't know. None
+    when the permissions couldn't be had."""
     if perms_by_user is None:
         return None
     member_ids = {i for kind, i in people if kind == "member"}
+    care_people = session.scalars(
+        select(CareCasePerson.member_id).where(CareCasePerson.care_case_id == care_id)
+    )
+    member_ids.update(i for i in care_people if i is not None)
     gains: list[int] = []
     for member_id in dict.fromkeys(participants):
         user_id = user_ids.get(member_id)

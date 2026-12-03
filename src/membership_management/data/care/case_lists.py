@@ -281,6 +281,7 @@ def _clamp(text: str | None) -> str | None:
 def _latest_events(session: Session, care_ids: list[int]) -> dict[int, CareCaseEvent]:
     rows = session.scalars(
         select(CareCaseEvent)
+        .options(joinedload(CareCaseEvent.by_member))
         .where(CareCaseEvent.care_case_id.in_(care_ids))
         .distinct(CareCaseEvent.care_case_id)
         .order_by(CareCaseEvent.care_case_id, CareCaseEvent.created_at.desc(), CareCaseEvent.id.desc())
@@ -292,6 +293,7 @@ def _latest_entries(session: Session, viewer: CareLogViewer, care_ids: list[int]
     """The newest entry inside each care that the caller sees."""
     rows = session.scalars(
         select(CareLogEntry)
+        .options(joinedload(CareLogEntry.author))
         .where(
             CareLogEntry.care_case_id.in_(care_ids),
             CareLogEntry.deleted_at.is_(None),
