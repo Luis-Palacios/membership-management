@@ -100,7 +100,7 @@ Keep the existing conventions:
 | 9. Care lists, counts, prayer summaries | ✅ | `7def598` |
 | 10. `care` timeline source and linked-care lookups | ✅ | `1a75db9` |
 | 11. Owner options | ✅ | `eaac67f` |
-| 12. Docs (Part 2) | ✅ | the commit "Document care (Part 2, stage 12)" |
+| 12. Docs (Part 2) | ✅ | `352d873` |
 
 ### Decisions and deviations
 
