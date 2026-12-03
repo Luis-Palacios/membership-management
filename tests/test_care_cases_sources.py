@@ -227,16 +227,18 @@ class OwnerOptionsTest(CareRoutesTestCase):
             self.assertEqual(201, self.start(owners=[]).status_code)
 
     def test_adding_an_owner_is_503_when_auth_server_cannot_be_asked(self) -> None:
-        care_id = self.started()
+        # All leaders, so the second caller below opens the care and reaches the manage check.
+        care_id = self.started(visibility="allLeaders")
         self.db.commit()
         with patch(OWNERS, side_effect=OwnersUnavailableError):
             response = self.client.post(f"/care-cases/{care_id}/owners", json={"memberId": self.luis.id})
         self.assertEqual((503, "owners_unavailable"), (response.status_code, response.json()["code"]))
-        # A caller who can't manage is told so before auth-server is asked at all.
+        # A caller who opens the care but can't manage it is told so before auth-server is asked at all.
         self.as_(self.luis, LEADER)
-        with patch(OWNERS, side_effect=OwnersUnavailableError):
+        with patch(OWNERS, side_effect=OwnersUnavailableError) as ask:
             response = self.client.post(f"/care-cases/{care_id}/owners", json={"memberId": self.luis.id})
-        self.assertNotEqual(503, response.status_code)
+        self.assertEqual((403, "owner"), (response.status_code, response.json()["code"]))
+        ask.assert_not_called()
 
     def test_the_answer_is_cached_for_a_minute(self) -> None:
         clear_cache()

@@ -102,6 +102,7 @@ Keep the existing conventions:
 | 11. Owner options | ✅ | `eaac67f` |
 | 12. Docs (Part 2) | ✅ | `352d873` |
 | Review fixes (Part 2): linked lookup status and source visibility, rule 43 owners, ownership through the account link, prayer about the caller, stubs, list order | ✅ | `eb69d22` |
+| Second review fixes (Part 2): the manage-first owner test reaches its check; *For the other repos* lists the new codes and rule 43 | ✅ | the commit "Address the second care Part 2 review" |
 
 ### Decisions and deviations
 
@@ -1388,7 +1389,8 @@ for the owner picker (rule 27):
     you don't have access to"), `gone` is true after the report was deleted. `memberId` / `guestId` are the
     attendance row, `conversationId` the thread, only when visible. `canManage` = owner or `care: all` with
     `care: update`; `canUpdate` = `care: update`, a linked member (adds entries, links, moves);
-    `canTake` = `care: update`, a linked member, no owners, not closed. `canOpen` is true except in the
+    `canTake` = `care: update`, a linked member who isn't one of the care's people (rule 43), no owners, not
+    closed. `canOpen` is true except in the
     response to a write that took the caller's own access away (then the next GET is 404).
   - **Event `data`** (always an object; names are snapshots):
     `started` `{ "linkId": number | null, "entryId": number | null }` (what it was started from; resolve
@@ -1413,17 +1415,20 @@ for the owner picker (rule 27):
     "section" } | { "kind": "conversation", "conversationId" } | { "kind": "careLogEntry", "entryId" }`
     (the first three as the care log's, a hidden source is 404; the last moves the entry in: 404 if not
     visible, 403 `author` unless its author or `careLog: all`, 409 `in_care`, 422 `people` when its people
-    aren't all among the care's).
+    aren't all among the care's). An owner who is one of the care's people is 422 `owner` (rule 43).
   - **`PATCH /care-cases/{id}`** (manage; 200 → detail): any of `title`, `description`, `others`, `people`
     (the whole new list, 1-20; only added people are checked against the scope), `visibility`, `urgent`,
-    `prayerSummary` (`null` or `""` clears it). No `nextCheckInOn`, no status.
+    `prayerSummary` (`null` or `""` clears it). No `nextCheckInOn`, no status. Adding to `people` a member
+    who already owns the care is 422 `people`; a null `urgent` is 422 `urgent`.
   - **`POST /care-cases/{id}/status`** (manage → detail): `{ "status": "open" | "monitoring",
     "nextCheckInOn"?: "YYYY-MM-DD" }` (required when the care is closed, 422 `check_in`; optional
     otherwise) or `{ "status": "closed", "closingNote": "…" }` (1-4000, 422 `closing_note`). Same status as
     now is 409 `closed` when closed again, else 422 `status`.
-  - **`POST /care-cases/{id}/take`** (→ detail; 409 `has_owner`, 403 `care_update`, 409 `closed`),
+  - **`POST /care-cases/{id}/take`** (→ detail; 409 `has_owner`, 403 `care_update`, 409 `closed`, 422
+    `owner` when the caller is one of the care's people),
     **`POST /care-cases/{id}/owners`** `{ "memberId" }` (201 → detail plus `"grantsAccess": boolean`, true for
-    `private` and `peoplesLeaders`; 422 `owner`, 409 `already_owner`, 503 `owners_unavailable`),
+    `private` and `peoplesLeaders`; 403 `owner` for a non-manager, checked first; then 422 `owner` (no
+    `care: view`, or one of the care's people), 409 `already_owner`, 503 `owners_unavailable`),
     **`DELETE /care-cases/{id}/owners/{memberId}`** (→ detail; 404 when not an owner),
     **`POST /care-cases/{id}/read`** (204),
     **`POST /care-cases/{id}/links`** `{ "source": Source }` (201 → detail; 409 `closed`, `already_linked`,
@@ -1444,10 +1449,11 @@ for the owner picker (rule 27):
     ```
     `groupId` outside the caller's reach is 404. *Mine* = the caller is an owner.
   - **`GET /care-cases/counts`** → `{ "attention": 4, "open": 9, "unread": 2, "prayer": 3, "closed": 5,
-    "badge": 2 }`.
+    "badge": 2 }`. `prayer` leaves out cares about the caller's own member unless they hold `care: all`.
   - **`GET /care-cases/prayer-summaries`** → `[{ "text": "…", "sharedBy": Who | null, "sharedAt": "…",
     "careCase": { "id": 3, "title": "…" } | null }]` (open and monitoring cares, newest shared first; the
-    care only when the caller can open it).
+    care only when the caller can open it; cares about the caller's own member are left out unless they hold
+    `care: all`).
   - **`GET /care-cases/owner-options?q=`** (≤ 10, `q` optional) → `[{ "memberId": 12, "name": "Ana Pérez" }]`;
     503 `owners_unavailable`.
   - **`GET /care-cases/linked?reportIds=1,2,3`** → `[{ "reportId": 120, "anchor": { "type": "attendance",
@@ -1461,7 +1467,7 @@ for the owner picker (rule 27):
   - **Errors by code** (`{ detail, code }`; plain 404 for anything outside the audience): 409 `link`,
     `has_owner`, `already_owner`, `closed`, `already_linked`, `in_care`; 403 `owner`, `care_update`,
     `author`; 422 `title`, `description`, `others`, `people`, `visibility`, `check_in`, `closing_note`,
-    `prayer_summary`, `owner`, `status`, `source`, `tab`, `report_ids`, `care_case`; 503 `owners_unavailable`.
+    `prayer_summary`, `owner`, `status`, `urgent`, `source`, `tab`, `report_ids`, `care_case`; 503 `owners_unavailable`.
     The spec's "phrase from `detail`" matching is not needed: use `code`.
   - **Renamed / differs from the spec's sketch:** no `?tab=prayer` (use `prayer-summaries`); `groupId`, not
     `group`; the move preview is `GET /care-cases/move-preview`, not under `{id}`.
