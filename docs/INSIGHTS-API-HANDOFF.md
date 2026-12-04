@@ -41,7 +41,7 @@ routes stay plain `def`, and every route names its permission.
 | 3. Router, schemas, errors, route table | ✅ | `ca82d01` |
 | 4. Seed examples for any reason without one | ✅ | `d215e31` |
 | Review fixes (Part 1): a role change is not a new join, DB tests for rule 2 and *Checked on*, one shared report window, follow-up tags only in the audience, notes | ✅ | `42e5a83` |
-| PR #87 bot review: a same-day role change and back keeps the stay, a care log entry wins a same-date tie across groups, `checkedOn.kind` typed as the care log kind, a stale tests sentence | ✅ | the commit "Address the PR #87 review" |
+| PR #87 bot review: a same-day role change and back keeps the stay, a care log entry wins a same-date tie across groups, `checkedOn.kind` typed as the care log kind, a stale tests sentence | ✅ | `4b7e13d` |
 | **Part 2** (spec rules 22-32), same branch name `feature/insights`, from `main` after Part 1's merge | | |
 | 5. Leader activity: per-group reports, conversations, people reached | ✅ | `2de7684` |
 | 6. Per-leader numbers, `GET /insights/leader-activity` | ✅ | `b55158b` |
@@ -216,11 +216,15 @@ routes in `api/routers/insights.py`. Tests: `tests/test_insights_activity_rules.
 - **Per leader:** `wrote` = done entries they authored with `occurred_on` in the period (a completed plan included);
   `tookPart` = done entries in the period they are named on in "with whom" (care rule 3), whoever wrote them; `plans`
   are the **author's** plans dated in the period: `done` (status done with `completed_at` set), `cancelled`, and
-  `pastDue` (still planned: the period ends yesterday, so a planned entry in it is always past due). Entries and cares
+  `pastDue` (still planned: the period ends yesterday, so a planned entry in it is always past due). "Dated" is
+  `occurred_on`, and completing a plan sets it to the day it really happened (`data/care/services.py`): there is no
+  planned-date column. So a plan made for Nov 20 and done on Dec 4 counts on Dec 4 (outside an 8-week period ending
+  Dec 3, in neither `done` nor `pastDue`), and a plan for Oct 1 done on Oct 12 counts as done in a period starting
+  Oct 9. Accepted (review): counting by planned date needs a migration and a column; noted for later. Entries and cares
   go through the viewer's visibility conditions (`care_log_visible_condition`, `care_visible_condition`), so an elder
   sees all and a leader sees what the care rules let them.
 - **Cares:** owned today through `care_case_owners.member_id`, status open or monitoring; overdue is
-  `next_check_in_on < today` (care rule 23, the condition `case_lists._overdue` uses).
+  `case_lists._overdue` (care rule 23: `next_check_in_on < today`), reused rather than copied.
 - **Groups:** every open group (a group with no leader today is listed with `leaders: []`); `groupId` of an unknown or
   closed group is 404 `group`. For my-activity the groups are the open groups the caller leads or co-leads today, and
   the caller is the only leader listed in them and in `leaders`. A scoped caller leading nothing gets empty lists.

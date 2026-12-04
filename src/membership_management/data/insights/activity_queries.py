@@ -8,6 +8,7 @@ from sqlalchemy import Date, Select, and_, cast, func, select
 from sqlalchemy.orm import aliased
 
 from membership_management.data.care.access_rules import CareLogViewer
+from membership_management.data.care.case_lists import _overdue
 from membership_management.data.care.models import (
     CareCase,
     CareCaseOwner,
@@ -200,7 +201,7 @@ def cares_owned_query(viewer: CareLogViewer, member_ids: Collection[int], today:
         select(
             owner.member_id.label("member_id"),
             func.count().label("owned"),
-            func.count().filter(CareCase.next_check_in_on < today).label("overdue"),
+            func.count().filter(_overdue(today)).label("overdue"),
         )
         .join(CareCase, CareCase.id == owner.care_case_id)
         .where(

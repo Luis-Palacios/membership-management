@@ -520,6 +520,9 @@ class ActivityRouteTest(ActivityFixtures):
         self.group("Other", [], leader=self.member("Other Leader"))
         body = self.client.get(f"/insights/leader-activity?groupId={self.grp.id}").json()
         self.assertEqual([self.grp.id], [g["smallGroup"]["id"] for g in body["groups"]])
+        # The filter narrows `leaders` too (the boards' rules note), each to that group alone.
+        self.assertEqual([self.leader.id], [x["member"]["id"] for x in body["leaders"]])
+        self.assertEqual([[self.grp.id]], [x["groupIds"] for x in body["leaders"]])
         response = self.client.get("/insights/leader-activity?groupId=999999999")
         self.assertEqual(404, response.status_code)
         self.assertIn("group", response.json()["detail"])
