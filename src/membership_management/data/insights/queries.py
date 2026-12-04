@@ -180,11 +180,17 @@ def touches_query(
     member_ids: Collection[int],
     guest_ids: Collection[int],
     church_timezone: str,
+    between: tuple[date, date] | None = None,
 ) -> Select | None:
     """Rules 1 and 2: the newest date of each kind of pastoral touch about these people that the viewer can
-    see, one row per person and kind. None when nothing can be a touch (no one asked about)."""
+    see, one row per person and kind. None when nothing can be a touch (no one asked about). `between`
+    (first and last day, both included) keeps only touches dated inside it (Part 2, *People reached*)."""
     if not member_ids and not guest_ids:
         return None
+
+    def within(day: ColumnElement[date] | InstrumentedAttribute[date]) -> ColumnElement[bool]:
+        return day.between(*between) if between is not None else true()
+
     report_scope = None if scope.full else scope.group_ids
     parts: list[Select] = []
 
@@ -204,6 +210,7 @@ def touches_query(
                 submitted_report_condition(),
                 observation.is_not(None),
                 func.btrim(observation) != "",
+                within(SmallGroupReport.meeting_date),
                 _in_groups(SmallGroupReport.small_group_id, observation_groups),
                 _about(
                     SmallGroupReportAttendance.member_id,
@@ -229,6 +236,7 @@ def touches_query(
         .where(
             CareLogEntry.status == CareLogStatus.DONE,
             CareLogEntry.deleted_at.is_(None),
+            within(CareLogEntry.occurred_on),
             care_log_visible_condition(viewer),
             _about(about.member_id, about.guest_id, member_ids, guest_ids),
         )
@@ -257,6 +265,7 @@ def touches_query(
             .where(
                 SmallGroupReport.held.is_(True),
                 submitted_report_condition(),
+                within(SmallGroupReport.meeting_date),
                 _in_groups(SmallGroupReport.small_group_id, report_scope),
                 follow_up_visible,
                 _about(
@@ -270,19 +279,19 @@ def touches_query(
 
     # A comment in a thread about them (conversations rule 23); the date is the church date.
     if observation_groups is None or observation_groups:
+        comment_day = cast(func.timezone(church_timezone, ReportConversationComment.created_at), Date)
         parts.append(
             select(
                 ReportConversation.member_id.label("member_id"),
                 ReportConversation.guest_id.label("guest_id"),
-                cast(func.timezone(church_timezone, ReportConversationComment.created_at), Date).label(
-                    "touched_on"
-                ),
+                comment_day.label("touched_on"),
                 literal("conversation").label("kind"),
             )
             .join(ReportConversation, ReportConversation.id == ReportConversationComment.conversation_id)
             .join(SmallGroupReport, SmallGroupReport.id == ReportConversation.report_id)
             .where(
                 ReportConversationComment.deleted_at.is_(None),
+                within(comment_day),
                 _in_groups(SmallGroupReport.small_group_id, observation_groups),
                 _about(ReportConversation.member_id, ReportConversation.guest_id, member_ids, guest_ids),
             )
@@ -290,15 +299,17 @@ def touches_query(
 
     # Activity on a care they are one of the people of (care rule 18).
     care_person = aliased(CareCasePerson)
+    care_day = cast(func.timezone(church_timezone, CareCase.last_activity_at), Date)
     parts.append(
         select(
             care_person.member_id.label("member_id"),
             care_person.guest_id.label("guest_id"),
-            cast(func.timezone(church_timezone, CareCase.last_activity_at), Date).label("touched_on"),
+            care_day.label("touched_on"),
             literal("care").label("kind"),
         )
         .join(CareCase, CareCase.id == care_person.care_case_id)
         .where(
+            within(care_day),
             care_visible_condition(viewer),
             _about(care_person.member_id, care_person.guest_id, member_ids, guest_ids),
         )
