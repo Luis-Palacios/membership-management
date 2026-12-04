@@ -91,6 +91,7 @@ also has (`ownProfile: update`); `pending` has nothing.
 | `GET /small-group-reports/{id}/care-log` | `careLog: view` + `smallGroupReports: view`; a **submitted** report the caller can read (404); entries through the visibility rule below | ✓ | what the rule shows |
 | `GET /insights/people-to-check-on?groupId=` | `smallGroups: view` (403 otherwise); `groupId` outside the caller's small group scope or unknown: 404 `group`. Each viewer counts only the touches they can see (see *Insights*) | ✓ (every open group) | the groups they lead |
 | `GET /insights/leader-activity?weeks=&groupId=` | `smallGroups: all` (403 otherwise); `weeks` not 4, 8, 12 or 26: 422 `weeks`; `groupId` not an open group: 404 `group` | ✓ (every open group and leader) | 403 |
+| `GET /insights/my-activity?weeks=` | `smallGroups: view` (403 otherwise) and scoped (403 for `smallGroups: all`); a linked member (409 `member`); `weeks` as above (422). The caller's open groups and the caller as the only leader | 403 | ✓ (their groups and themselves) |
 | `GET /me` | none (any valid JWT) | ✓ | ✓ |
 | `PATCH /me/member` | `ownProfile: update`; own linked member only, no scope, no `email` | ✓ | ✓ |
 | `GET`, `PUT /me/notification-preferences` | none (any valid JWT): the caller's own email switches (Conversations, Submitted reports, Weekly report reminders) | ✓ | ✓ |

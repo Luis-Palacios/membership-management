@@ -1,7 +1,8 @@
 """Insights (insights spec): read-only pages built from what we already store.
 
-Part 1: `GET /insights/people-to-check-on`. Everything is computed when asked (rule 34); each viewer counts
-only the touches they may see (rule 2), so two callers can get different answers about one person."""
+Part 1: `GET /insights/people-to-check-on`. Part 2: `GET /insights/leader-activity` (elders) and
+`GET /insights/my-activity` (leaders and deacons). Everything is computed when asked (rule 34); each viewer
+counts only the touches they may see (rule 2), so two callers can get different answers about one person."""
 
 from datetime import date
 from typing import Annotated
@@ -236,3 +237,39 @@ def get_leader_activity(
     except GroupNotReachableError as exc:
         raise HTTPException(status_code=404, detail="Small group not found.") from exc
     return _activity(activity)
+
+
+@router.get(
+    "/my-activity",
+    name="my_activity",
+    description=(
+        "The same numbers as leader activity, for the groups the caller leads and for the caller only. For "
+        "leaders and deacons (`smallGroups: view` scoped to their groups); full roles find themselves on "
+        "leader activity."
+    ),
+    dependencies=[Depends(require_permission("smallGroups", "view"))],
+)
+def get_my_activity(
+    db: MembersSessionDep,
+    scope: SmallGroupScopeDep,
+    ctx: CareContextDep,
+    weeks: Annotated[int, Query()] = DEFAULT_WEEKS,
+) -> ActivitySchema:
+    # Full roles have no *My activity* (rule 31): 403, before anything else.
+    if scope.full:
+        raise HTTPException(status_code=403, detail="You don't have permission to do this.")
+    period_weeks = _weeks(weeks)
+    if ctx.member is None:
+        raise HTTPException(status_code=409, detail="Link your account to a member to see your activity.")
+    return _activity(
+        leader_activity(
+            db,
+            viewer=ctx.viewer,
+            scope=scope,
+            observation_groups=ctx.observation_groups,
+            today=church_today(),
+            church_timezone=api_settings.church_timezone,
+            weeks=period_weeks,
+            only_member_id=ctx.member.id,
+        )
+    )

@@ -166,6 +166,14 @@ class ActivityFixtures(CareDbTestCase):
         groups = (result or self.activity()).groups
         return next(g for g in groups if g.group_id == self.grp.id)
 
+    def join(self, member: Member) -> None:
+        self.db.add(
+            SmallGroupMember.for_group(
+                self.grp, member_id=member.id, role=SmallGroupRole.MEMBER, joined_at=date(2026, 1, 1)
+            )
+        )
+        self.db.flush()
+
     def leader_row(self, result: Activity | None = None) -> LeaderActivity:
         return next(x for x in (result or self.activity()).leaders if x.member_id == self.leader.id)
 
@@ -264,14 +272,6 @@ class ActivityDbTest(ActivityFixtures):
         self.assertEqual(1, conversations.unanswered)
 
     # --- rule 26: people reached -----------------------------------------------------------------------
-
-    def join(self, member: Member) -> None:
-        self.db.add(
-            SmallGroupMember.for_group(
-                self.grp, member_id=member.id, role=SmallGroupRole.MEMBER, joined_at=date(2026, 1, 1)
-            )
-        )
-        self.db.flush()
 
     def test_people_reached_counts_touches_in_the_period_the_viewer_sees(self) -> None:
         noted, elders_only, silent, old_touch = (self.member(n) for n in ("Noted", "Elder", "Silent", "Old"))
@@ -448,6 +448,7 @@ LEADER_PERMS = {
     "smallGroups": ["view"],
     "smallGroupReports": ["view"],
     "careLog": ["view", "create"],
+    "care": ["view", "create", "update"],
     "members": ["view"],
 }
 
@@ -528,3 +529,69 @@ class ActivityRouteTest(ActivityFixtures):
         self.assertEqual(403, self.client.get("/insights/leader-activity").status_code)
         self.claims = AuthClaims(sub="user-elder", role="member", perms={})
         self.assertEqual(403, self.client.get("/insights/leader-activity").status_code)
+
+    # --- my activity ------------------------------------------------------------------------------------
+
+    def test_a_leader_gets_their_own_groups_and_themselves_only(self) -> None:
+        co = self.member("Cora Co-leader")
+        self.db.add(
+            SmallGroupMember.for_group(
+                self.grp, member_id=co.id, role=SmallGroupRole.CO_LEADER, joined_at=date(2026, 3, 1)
+            )
+        )
+        self.group("Other", [], leader=self.member("Other Leader"))
+        self.as_leader()
+        response = self.client.get("/insights/my-activity?weeks=12")
+        self.assertEqual(200, response.status_code)
+        body = response.json()
+        self.assertEqual(12, body["weeks"])
+        self.assertEqual([self.grp.id], [g["smallGroup"]["id"] for g in body["groups"]])
+        self.assertEqual(["Lena Leader"], [x["name"] for x in body["groups"][0]["leaders"]])
+        self.assertEqual(["Lena Leader"], [x["member"]["name"] for x in body["leaders"]])
+
+    def test_a_deacon_leading_a_group_gets_theirs(self) -> None:
+        deacon = self.member("Dan Deacon", "user-deacon")
+        group = self.group("Deacons' group", [], leader=deacon)
+        self.claims = AuthClaims(sub="user-deacon", role="deacon", perms=LEADER_PERMS)
+        body = self.client.get("/insights/my-activity").json()
+        self.assertEqual([group.id], [g["smallGroup"]["id"] for g in body["groups"]])
+        self.assertEqual([deacon.id], [x["member"]["id"] for x in body["leaders"]])
+
+    def test_full_roles_and_roles_without_small_group_access_are_403(self) -> None:
+        self.assertEqual(403, self.client.get("/insights/my-activity").status_code)  # the elder
+        self.claims = AuthClaims(sub="user-leader", role="member", perms={})
+        self.assertEqual(403, self.client.get("/insights/my-activity").status_code)
+
+    def test_a_leader_without_a_linked_member_is_409_member(self) -> None:
+        self.as_leader(sub="user-nobody")
+        response = self.client.get("/insights/my-activity")
+        self.assertEqual(409, response.status_code)
+        self.assertIn("member", response.json()["detail"])
+
+    def test_a_scoped_user_leading_nothing_gets_an_empty_answer(self) -> None:
+        self.member("Nora Nothing", "user-nothing")
+        self.as_leader(sub="user-nothing")
+        body = self.client.get("/insights/my-activity").json()
+        self.assertEqual(([], []), (body["groups"], body["leaders"]))
+
+    def test_weeks_must_be_4_8_12_or_26(self) -> None:
+        self.as_leader()
+        response = self.client.get("/insights/my-activity?weeks=5")
+        self.assertEqual(422, response.status_code)
+        self.assertIn("weeks", response.json()["detail"])
+        self.assertEqual(8, self.client.get("/insights/my-activity").json()["weeks"])
+
+    def test_an_elders_only_visit_is_not_reached_for_the_leader_but_is_for_the_elder(self) -> None:
+        person = self.member("Pia Person")
+        self.join(person)
+        self.entry(
+            self.elder,
+            [person],
+            visibility=CareLogVisibility.PRIVATE,
+            occurred_on=TODAY - timedelta(days=6),
+        )
+        elder_group = self.client.get(f"/insights/leader-activity?groupId={self.grp.id}").json()["groups"][0]
+        self.assertEqual({"reached": 1, "roster": 1}, elder_group["peopleReached"])
+        self.as_leader()
+        leader_group = self.client.get("/insights/my-activity").json()["groups"][0]
+        self.assertEqual({"reached": 0, "roster": 1}, leader_group["peopleReached"])
