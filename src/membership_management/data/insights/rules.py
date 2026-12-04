@@ -43,7 +43,9 @@ def unbroken_start(joined_at: date, ended: Sequence[tuple[date, date]]) -> date:
     them. `ended` is the person's closed `(joined_at, left_at)` periods in this group, any role. Leaving and
     coming back later is a new join."""
     start = joined_at
-    by_end = {left: joined for joined, left in sorted(ended)}
+    # Newest first, so when two periods ended the same day (a same-day role change and back) the earliest
+    # `joined_at` is the one kept and the chain still walks back past it.
+    by_end = {left: joined for joined, left in sorted(ended, reverse=True)}
     while start in by_end and by_end[start] < start:
         start = by_end[start]
     return start

@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from membership_management.api.schemas.base import CamelModel
+from membership_management.data.care.models import CareLogKind
 
 
 class InsightPersonSchema(CamelModel):
@@ -64,7 +65,7 @@ class CheckedOnCareLogSchema(CamelModel):
     via: Literal["careLog"] = "careLog"
     entry_id: int
     date: date
-    kind: str
+    kind: CareLogKind
     by_name: str
 
 

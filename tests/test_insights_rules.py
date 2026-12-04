@@ -70,6 +70,12 @@ class UnbrokenStartTest(unittest.TestCase):
         ended = [(date(2025, 6, 1), date(2026, 1, 1)), (date(2024, 1, 1), date(2025, 6, 1))]
         self.assertEqual(date(2024, 1, 1), unbroken_start(date(2026, 1, 1), ended))
 
+    def test_a_same_day_role_change_and_back_keeps_the_stay(self) -> None:
+        # Member since 2024, made co-leader and set back the same day 10 days ago: still the 2024 stay.
+        changed = TODAY - timedelta(days=10)
+        ended = [(date(2024, 1, 1), changed), (changed, changed)]
+        self.assertEqual(date(2024, 1, 1), unbroken_start(changed, ended))
+
     def test_a_gap_is_a_new_join(self) -> None:
         ended = [(date(2025, 1, 1), date(2025, 6, 1))]
         self.assertEqual(date(2026, 1, 1), unbroken_start(date(2026, 1, 1), ended))

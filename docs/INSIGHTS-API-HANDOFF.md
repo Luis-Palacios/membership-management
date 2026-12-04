@@ -40,7 +40,8 @@ routes stay plain `def`, and every route names its permission.
 | 2. Reasons, checked on and order (pure rules + service) | ✅ | `c309fe7` |
 | 3. Router, schemas, errors, route table | ✅ | `ca82d01` |
 | 4. Seed examples for any reason without one | ✅ | `d215e31` |
-| Review fixes (Part 1): a role change is not a new join, DB tests for rule 2 and *Checked on*, one shared report window, follow-up tags only in the audience, notes | ✅ | the commit "Address the insights Part 1 review" |
+| Review fixes (Part 1): a role change is not a new join, DB tests for rule 2 and *Checked on*, one shared report window, follow-up tags only in the audience, notes | ✅ | `42e5a83` |
+| PR #87 bot review: a same-day role change and back keeps the stay, a care log entry wins a same-date tie across groups, `checkedOn.kind` typed as the care log kind, a stale tests sentence | ✅ | the commit "Address the PR #87 review" |
 | **Part 2, later branch** (spec rules 22-32) | | |
 | 5. Leader activity: per-group reports, conversations, people reached | not started | |
 | 6. Per-leader numbers, `GET /insights/leader-activity` | not started | |
@@ -164,7 +165,7 @@ Part 1, built December 4, 2026. What was built follows the spec; where it chose 
   `TestClient` and overridden claims against the local database (read only) and the scratch database, as
   admin/elder (unlinked and linked), a leader of a member group, a co-leader, a leader of a guest group, a
   leader leading nothing, an unlinked leader, a role without small group access (403) and out-of-reach and
-  unknown `groupId` (404). No database-backed test file was added (`CARE_TEST_DATABASE_URL` is unset).
+  unknown `groupId` (404).
 - **Timing** (elder, full seed, `TestClient`): about 450 ms for the first request of a process (connection and
   statement warm-up), 45-55 ms after; a leader 45-95 ms.
 

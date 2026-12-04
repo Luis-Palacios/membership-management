@@ -191,7 +191,8 @@ def _checked_on(
         if noted is None or not in_audience:
             return None
         found.append(CheckedOn("observation", noted.meeting_date, report_id=noted.report_id))
-    return max(found, key=lambda c: c.date)
+    # The newest evidence; on the same date a care log entry is shown over an observation.
+    return max(found, key=lambda c: (c.date, c.via == "careLog"))
 
 
 def _item_sort_key(item: PersonItem) -> tuple[tuple[int, int], str, tuple[str, int]]:
