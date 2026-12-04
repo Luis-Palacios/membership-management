@@ -37,8 +37,8 @@ routes stay plain `def`, and every route names its permission.
 | 0. Handoff (this file) | ✅ | the commit "Add the insights API handoff" |
 | **Part 1, branch `feature/insights`** (spec rules 1-21, 33, 34) | | |
 | 1. `data/insights/` queries: people of groups, touches, attendance window | ✅ | `d6057a4` |
-| 2. Reasons, checked on and order (pure rules + service) | ✅ | the commit "Add the insights reasons, checked on and order" |
-| 3. Router, schemas, errors, route table | ⬜ | |
+| 2. Reasons, checked on and order (pure rules + service) | ✅ | `c309fe7` |
+| 3. Router, schemas, errors, route table | ✅ | the commit "Add GET /insights/people-to-check-on" |
 | 4. Seed examples for any reason without one | ⬜ | |
 | **Part 2, later branch** (spec rules 22-32) | | |
 | 5. Leader activity: per-group reports, conversations, people reached | not started | |

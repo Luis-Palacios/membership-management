@@ -17,7 +17,7 @@ from sqlalchemy import (
     true,
     union_all,
 )
-from sqlalchemy.orm import InstrumentedAttribute
+from sqlalchemy.orm import InstrumentedAttribute, aliased
 
 from membership_management.data.care.access_rules import CareLogViewer
 from membership_management.data.care.models import (
@@ -215,20 +215,23 @@ def touches_query(
             )
         )
 
-    # A done care log entry about them, as the care log shows it (care rules 3 and 8).
+    # A done care log entry about them, as the care log shows it (care rules 3 and 8). The visibility
+    # condition has its own subqueries over the entry's people, so this one reads them under an alias
+    # (otherwise SQLAlchemy would correlate those subqueries away).
+    about = aliased(CareLogEntryPerson)
     parts.append(
         select(
-            CareLogEntryPerson.member_id.label("member_id"),
-            CareLogEntryPerson.guest_id.label("guest_id"),
+            about.member_id.label("member_id"),
+            about.guest_id.label("guest_id"),
             CareLogEntry.occurred_on.label("touched_on"),
             literal("careLog").label("kind"),
         )
-        .join(CareLogEntry, CareLogEntry.id == CareLogEntryPerson.entry_id)
+        .join(CareLogEntry, CareLogEntry.id == about.entry_id)
         .where(
             CareLogEntry.status == CareLogStatus.DONE,
             CareLogEntry.deleted_at.is_(None),
             care_log_visible_condition(viewer),
-            _about(CareLogEntryPerson.member_id, CareLogEntryPerson.guest_id, member_ids, guest_ids),
+            _about(about.member_id, about.guest_id, member_ids, guest_ids),
         )
     )
 
@@ -277,17 +280,18 @@ def touches_query(
         )
 
     # Activity on a care they are one of the people of (care rule 18).
+    care_person = aliased(CareCasePerson)
     parts.append(
         select(
-            CareCasePerson.member_id.label("member_id"),
-            CareCasePerson.guest_id.label("guest_id"),
+            care_person.member_id.label("member_id"),
+            care_person.guest_id.label("guest_id"),
             cast(func.timezone(church_timezone, CareCase.last_activity_at), Date).label("touched_on"),
             literal("care").label("kind"),
         )
-        .join(CareCase, CareCase.id == CareCasePerson.care_case_id)
+        .join(CareCase, CareCase.id == care_person.care_case_id)
         .where(
             care_visible_condition(viewer),
-            _about(CareCasePerson.member_id, CareCasePerson.guest_id, member_ids, guest_ids),
+            _about(care_person.member_id, care_person.guest_id, member_ids, guest_ids),
         )
     )
 
@@ -306,22 +310,26 @@ def care_evidence_query(
     """Done, visible care log entries about these people dated `since` or later, for *Checked on*."""
     if not member_ids and not guest_ids:
         return None
+    # Aliases, for the reason in `touches_query`: the visibility condition has its own subqueries over
+    # the entry's people and members.
+    about = aliased(CareLogEntryPerson)
+    author = aliased(Member)
     return (
         select(
-            CareLogEntryPerson.member_id.label("member_id"),
-            CareLogEntryPerson.guest_id.label("guest_id"),
+            about.member_id.label("member_id"),
+            about.guest_id.label("guest_id"),
             CareLogEntry.id.label("entry_id"),
             CareLogEntry.occurred_on.label("occurred_on"),
             CareLogEntry.kind.label("kind"),
-            Member.name.label("author_name"),
+            author.name.label("author_name"),
         )
-        .join(CareLogEntry, CareLogEntry.id == CareLogEntryPerson.entry_id)
-        .join(Member, Member.id == CareLogEntry.author_member_id)
+        .join(CareLogEntry, CareLogEntry.id == about.entry_id)
+        .join(author, author.id == CareLogEntry.author_member_id)
         .where(
             CareLogEntry.status == CareLogStatus.DONE,
             CareLogEntry.deleted_at.is_(None),
             CareLogEntry.occurred_on >= since,
             care_log_visible_condition(viewer),
-            _about(CareLogEntryPerson.member_id, CareLogEntryPerson.guest_id, member_ids, guest_ids),
+            _about(about.member_id, about.guest_id, member_ids, guest_ids),
         )
     )

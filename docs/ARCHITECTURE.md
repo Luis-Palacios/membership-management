@@ -89,6 +89,7 @@ also has (`ownProfile: update`); `pending` has nothing.
 | `GET /care-log/coming-up` | `careLog: view`; the caller's own planned entries only | ✓ | ✓ |
 | `GET`, `POST /small-group-reports/{id}/care-drafts`, `PATCH`, `DELETE …/{draftId}` | `careLog: create` + a linked member (409 `link`) + a report the caller may see as a draft (404); only the writer's own queued entries (another's id is 404); a submitted report refuses writes (409 `submitted`); 422 `row` (not on the attendance list), `too_many` (20 per writer) and `POST /care-log`'s codes | ✓ (own only) | ✓ (own only) |
 | `GET /small-group-reports/{id}/care-log` | `careLog: view` + `smallGroupReports: view`; a **submitted** report the caller can read (404); entries through the visibility rule below | ✓ | what the rule shows |
+| `GET /insights/people-to-check-on?groupId=` | `smallGroups: view` (403 otherwise); `groupId` outside the caller's small group scope or unknown: 404 `group`. Each viewer counts only the touches they can see (see *Insights*) | ✓ (every open group) | the groups they lead |
 | `GET /me` | none (any valid JWT) | ✓ | ✓ |
 | `PATCH /me/member` | `ownProfile: update`; own linked member only, no scope, no `email` | ✓ | ✓ |
 | `GET`, `PUT /me/notification-preferences` | none (any valid JWT): the caller's own email switches (Conversations, Submitted reports, Weekly report reminders) | ✓ | ✓ |
@@ -353,6 +354,28 @@ A care (*acompañamiento*) is a long-lived follow-up of one or more people with 
 | `PATCH /care-cases/{id}`, `POST …/status`, `…/owners`, `DELETE …/owners/{id}`, `DELETE …/links/{id}` | `care: update` + manager (403 `owner`) | ✓ | own cares |
 | `POST /care-cases/{id}/take`, `…/links` | `care: update` + can open (404); take: no owner (409 `has_owner`) | ✓ | ✓ |
 | `POST /care-log` with `careCaseId` | `careLog: create` + `care: update` (403 `care_update`) + can open (404) | ✓ | ✓ |
+
+## Insights (Part 1 built: people to check on)
+
+`GET /insights/people-to-check-on` (`api/routers/insights.py`; queries, rules and service in `data/insights/`; handoff
+`docs/INSIGHTS-API-HANDOFF.md`). Computed on read, no table. Read-only; the caller is a `CareContext` (care log viewer,
+observation audience) plus the small group scope.
+
+- **Who:** plain participants (not leaders or co-leaders of that group) with an active period in an **open** group in the
+  scope, whose own status is active, never the caller's own member. One item per person, with each group's reasons.
+- **Reasons, in order:** `missedMeetings` (streak of 3 or more as of today, the same count as `missed_streaks_by_person`),
+  `noChurch` (4 church Sundays in a row without `attended_church`, not on a streak), `new` (joined 7 to 30 days ago, no
+  touch since joining), `quiet` (in the group over 30 days, attended one of its last 4 held reports, no touch in 60 days).
+  Thresholds are constants in `data/insights/rules.py`; the rules are pure functions tested without a database.
+- **Touch** (insights rule 1): an observation, a done care log entry, a tag in a report item, a comment in a thread about the
+  person, or activity on a care they are one of the people of. One `UNION ALL` query, each branch limited to what the viewer
+  sees: observations and conversations by `conversation_group_ids`, tags by the small group scope, care log entries by
+  `care_log_visible_condition`, cares by `care_visible_condition`. Two viewers can therefore disagree about one person.
+- **Checked on:** a visible done care log entry dated on or after the latest miss (or latest missed Sunday), or an observation
+  on the person's row of that report. A row with a `new` or `quiet` reason never becomes checked on.
+- **Cost:** about seven set-based queries over every group in scope, none per person or per group: the people, one
+  window-function query for every group's latest 12 held reports with attendance, the last attended date for people on a
+  streak, the touches, the care log evidence, and `viewable_people`'s two.
 
 ## Infra / deployment target
 - Docker → Kubernetes → Terraform, deployed to AWS or GCP.

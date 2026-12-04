@@ -29,6 +29,7 @@ from membership_management.api.routers import (
     care_cases,
     care_log,
     guests,
+    insights,
     internal,
     me,
     members,
@@ -115,6 +116,7 @@ app.include_router(care_log.router)
 app.include_router(care_cases.router)
 app.include_router(report_care_drafts.router)
 app.include_router(report_care_drafts.report_care_log_router)
+app.include_router(insights.router)
 app.include_router(internal.router)
 
 
