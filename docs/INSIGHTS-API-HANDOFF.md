@@ -38,8 +38,8 @@ routes stay plain `def`, and every route names its permission.
 | **Part 1, branch `feature/insights`** (spec rules 1-21, 33, 34) | | |
 | 1. `data/insights/` queries: people of groups, touches, attendance window | ✅ | `d6057a4` |
 | 2. Reasons, checked on and order (pure rules + service) | ✅ | `c309fe7` |
-| 3. Router, schemas, errors, route table | ✅ | the commit "Add GET /insights/people-to-check-on" |
-| 4. Seed examples for any reason without one | ⬜ | |
+| 3. Router, schemas, errors, route table | ✅ | `ca82d01` |
+| 4. Seed examples for any reason without one | ✅ | the commit "Seed one example of each reason to check on someone" |
 | **Part 2, later branch** (spec rules 22-32) | | |
 | 5. Leader activity: per-group reports, conversations, people reached | not started | |
 | 6. Per-leader numbers, `GET /insights/leader-activity` | not started | |
@@ -104,4 +104,61 @@ days ago, a quiet member) in `data/seed/` only where a reason has no example.
 
 ## Decisions and deviations
 
-*(Filled in as the stages land.)*
+Part 1, built December 4, 2026. What was built follows the spec; where it chose or differs:
+
+- **One window query instead of `missed_streaks_by_person`.** That helper is one query per group and only
+  returns counts; the page also needs the date of the latest miss, the report it is on (for *Checked on*)
+  and the `attended_church` rows, for every group at once. `attendance_window_query` is its all-groups form
+  (same filter: held, submitted, newest 12, through tomorrow) and `rules.missed_run` is the same leading-run
+  count. Checked against the helper on the full seed: the same people and counts.
+- **`noChurch.sundays` is the length of the run** (at least 4), not always 4, so "the last {n} Sundays" stays
+  true when it is longer. The window is 12 reports, which caps it.
+- **`quiet` is `daysSinceTouch >= 60`** ("no touch in the last 60 days"); `new` is 7 <= days <= 30; "more
+  than 30 days" for `quiet` is days > 30.
+- **`lastAttended` is "since joining":** the newest attended meeting in the group on or after the current
+  period's `joined_at`, else null.
+- **Checked on, per row:** every reason of the row must be a missed-meeting or no-church one and each must
+  have its own evidence; a row with `new` or `quiet` (even in another group) stays open. For `noChurch` the
+  entry must be dated on or after the latest missed Sunday, and the observation is the one on the person's
+  row of the newest report in the run. When both kinds of evidence exist the care log entry is shown.
+- **`groups`** on an item are the groups that carry at least one of its reasons.
+- **Two touches on one date:** the one shown as `lastTouch.kind` goes by `careLog`, `observation`, `tag`,
+  `conversation`, `care`.
+- **Visibility of touches:** observations and thread comments use `conversation_group_ids` (the observation
+  audience the timeline and the care context use); tags use the small group scope; care log entries and
+  cares use the care conditions. Two viewers can disagree about one person (rule 2): on the seed, an elder
+  sees two guests as *quiet* less than the group's leader does, because the elder sees touches the leader
+  can't.
+- **A role change inside a group** (co-leader back to member) starts a new period, so `new` counts from it.
+- **`groupId`:** 404 `group` when outside the caller's scope or unknown; a closed group in reach answers
+  empty.
+- **Query shape:** the care conditions have their own subqueries over the entry's people and members, so the
+  touch and evidence queries read those tables **under an alias** (SQLAlchemy otherwise auto-correlates the
+  subqueries away: "returned no FROM clauses").
+- **Seed:** the existing seed already produced `missedMeetings` (guest group), `new` (guest groups), `quiet`
+  and an observation-based *Checked on*, but nothing for `noChurch`, a care-log *Checked on*, or any example
+  in a member group for a leader. `seed/insights.py` adds five members to the first member group with a
+  meeting day (no random numbers, last seeder): Yessenia (`new`), Lourdes (`quiet`), Marta (`noChurch`),
+  Omar (`missedMeetings`, open) and Julio (`missedMeetings`, checked on by a call). The local dev database
+  was **not** reseeded; the seeder was tried on a scratch database (`members_scratch_insights`, created,
+  migrated and seeded for this, `--reset` run there only).
+- **Tests:** `tests/test_insights_rules.py` (pure rules, no database). The routes were tried with
+  `TestClient` and overridden claims against the local database (read only) and the scratch database, as
+  admin/elder (unlinked and linked), a leader of a member group, a co-leader, a leader of a guest group, a
+  leader leading nothing, an unlinked leader, a role without small group access (403) and out-of-reach and
+  unknown `groupId` (404). No database-backed test file was added (`CARE_TEST_DATABASE_URL` is unset).
+- **Timing** (elder, full seed, `TestClient`): about 450 ms for the first request of a process (connection and
+  statement warm-up), 45-55 ms after; a leader 45-95 ms.
+
+### For the other repos
+
+- **staff-app:** regenerate the API types. The response is `{ today, items, openCount, checkedCount }`;
+  an item is `{ person { kind, id, name, canOpen }, groups [{ id, name }], reasons, lastTouch, checkedOn }`.
+  `reasons[]` is a union on `kind`: `missedMeetings { groupId, count, lastAttended | null, latestMissed }`,
+  `noChurch { groupId, sundays }`, `new { groupId, joinedAt }`, `quiet { groupId, daysSinceTouch | null }`.
+  `lastTouch` is `{ date, kind }` or null (`observation | careLog | tag | conversation | care`).
+  `checkedOn` is null, `{ via: "careLog", entryId, date, kind, byName }` or `{ via: "observation",
+  reportId, date }`. Errors: 403 (no small group access), 404 with `group` in `detail`. Open items come first,
+  then the checked-on ones; `openCount` / `checkedCount` count each part, and the block takes the first 3 open
+  items.
+- **auth-server:** nothing.
