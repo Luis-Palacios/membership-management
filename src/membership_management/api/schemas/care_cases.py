@@ -256,6 +256,8 @@ class CareCaseRowSchema(CamelModel):
     last_update: CareLastUpdateSchema | None
     unread: bool
     last_activity_at: datetime
+    # When it was closed; a closed care still takes updates (rule 31), so `last_activity_at` moves past it.
+    closed_at: datetime | None
 
 
 class CareCaseListSchema(CamelModel):

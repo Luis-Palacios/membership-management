@@ -104,6 +104,7 @@ Keep the existing conventions:
 | Review fixes (Part 2): linked lookup status and source visibility, rule 43 owners, ownership through the account link, prayer about the caller, stubs, list order | ✅ | `eb69d22` |
 | Second review fixes (Part 2): the manage-first owner test reaches its check; *For the other repos* lists the new codes and rule 43 | ✅ | the commit "Address the second care Part 2 review" |
 | PR review fixes (#85): the care's people never see its entries through *With*; no query per row on the list; `grantsAccess` from the reloaded detail | ✅ | the commit "Address the #85 review notes" |
+| Fix: the list row carries `closedAt` (`fix/care-row-closed-at`), so a closed care updated afterwards still shows its closing date on the staff app's *Closed* tab (rule 31) | ✅ | the commit "Add closedAt to the care list row" |
 
 ### Decisions and deviations
 
@@ -1451,7 +1452,8 @@ for the owner picker (rule 27):
       "nextCheckInOn": "2026-11-20" | null, "checkIn": "overdue",
       "lastUpdate": { "at": "…", "by": Who | null, "text": "…" /* ≤ 140 */ | null,
                       "eventKind": null | "status" | … } | null,
-      "unread": false, "lastActivityAt": "…" }
+      "unread": false, "lastActivityAt": "…",
+      "closedAt": "…" | null }                        // a closed care still takes updates (rule 31)
     ```
     `groupId` outside the caller's reach is 404. *Mine* = the caller is an owner.
   - **`GET /care-cases/counts`** → `{ "attention": 4, "open": 9, "unread": 2, "prayer": 3, "closed": 5,

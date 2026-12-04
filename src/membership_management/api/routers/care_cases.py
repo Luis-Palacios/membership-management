@@ -333,6 +333,7 @@ def get_cares(
                 ),
                 unread=is_unread(row.care, marks.get(row.care.id), ctx.claims.sub),
                 last_activity_at=row.care.last_activity_at,
+                closed_at=row.care.closed_at,
             )
             for row in rows
         ],

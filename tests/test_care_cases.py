@@ -308,6 +308,18 @@ class EntriesInsideTest(CareRoutesTestCase):
         self.assertEqual((422, "check_in"), (response.status_code, response.json()["code"]))
         self.assertEqual(201, self.client.post("/care-log", json=self.entry_body(care_id)).status_code)
 
+    def test_a_closed_care_row_keeps_its_closing_time_after_an_update(self) -> None:
+        care_id = self.started()
+        self.client.post(f"/care-cases/{care_id}/status", json={"status": "closed", "closingNote": "done"})
+        closed_at = self.written(care_id).closed_at
+        if closed_at is None:
+            self.fail("closing did not set closed_at")
+        self.assertEqual(201, self.client.post("/care-log", json=self.entry_body(care_id)).status_code)
+        row = self.client.get("/care-cases?tab=closed").json()["items"][0]
+        self.assertEqual(care_id, row["id"])
+        self.assertEqual(closed_at, datetime.fromisoformat(row["closedAt"]))
+        self.assertGreater(datetime.fromisoformat(row["lastActivityAt"]), closed_at)
+
     def test_a_care_the_caller_cannot_open_is_404(self) -> None:
         care_id = self.started(visibility="private")
         self.as_(self.luis, LEADER)
