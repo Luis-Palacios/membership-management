@@ -42,10 +42,10 @@ routes stay plain `def`, and every route names its permission.
 | 4. Seed examples for any reason without one | ✅ | `d215e31` |
 | Review fixes (Part 1): a role change is not a new join, DB tests for rule 2 and *Checked on*, one shared report window, follow-up tags only in the audience, notes | ✅ | `42e5a83` |
 | PR #87 bot review: a same-day role change and back keeps the stay, a care log entry wins a same-date tie across groups, `checkedOn.kind` typed as the care log kind, a stale tests sentence | ✅ | the commit "Address the PR #87 review" |
-| **Part 2, later branch** (spec rules 22-32) | | |
-| 5. Leader activity: per-group reports, conversations, people reached | not started | |
-| 6. Per-leader numbers, `GET /insights/leader-activity` | not started | |
-| 7. `GET /insights/my-activity` | not started | |
+| **Part 2** (spec rules 22-32), same branch name `feature/insights`, from `main` after Part 1's merge | | |
+| 5. Leader activity: per-group reports, conversations, people reached | ✅ | `2de7684` |
+| 6. Per-leader numbers, `GET /insights/leader-activity` | ✅ | `b55158b` |
+| 7. `GET /insights/my-activity` | ✅ | `095d2f3` |
 
 ## Part 1
 
@@ -180,4 +180,71 @@ Part 1, built December 4, 2026. What was built follows the spec; where it chose 
   reportId, date }`. Errors: 403 (no small group access), 404 with `group` in `detail`. Open items come first,
   then the checked-on ones; `openCount` / `checkedCount` count each part, and the block takes the first 3 open
   items.
+- **auth-server:** nothing.
+
+## Part 2: leader activity
+
+`GET /insights/leader-activity?weeks=&groupId=` (`smallGroups: all`) and `GET /insights/my-activity?weeks=`
+(scoped; 403 for `smallGroups: all` and for no small group access, 409 `member` without a linked member, 422
+`weeks` outside 4, 8, 12, 26). Code: `data/insights/activity_queries.py`, `activity_rules.py` (pure),
+`activity_results.py`, `activity_services.py`; schemas `ActivitySchema` and friends in `api/schemas/insights.py`;
+routes in `api/routers/insights.py`. Tests: `tests/test_insights_activity_rules.py` (pure) and
+`tests/test_insights_activity_db.py` (DB-backed, including the routes through `TestClient`).
+
+### Decisions and deviations (Part 2, built December 4, 2026)
+
+- **The reports window is `recent_meetings`**, the function behind reports rule 10 and the groups dashboard, called
+  with the period's first and last day instead of the fixed 28 days (it already took any `start`/`end`). A meeting is
+  *filed* when a submitted report exists in its church week (a held one beats a no meeting), as in rule 10.
+- **Church-wide no meeting** is left out of `expected` in two cases: the meeting's report is still linked
+  (`no_meeting_week_id` not null), or the meeting has no report in a week the church marked (a group created or given
+  a meeting day afterwards). A leader's own edit unlinks the report, so it then counts as `notHeld`.
+- **Days to submit** uses the report's own `meeting_date` (not the candidate Tuesday): the church date of
+  `submitted_at` minus it, never below 0, for filed and not-held reports alike. `medianDaysToSubmit` is a float (a
+  median of two values can be 1.5); the share is rounded to 2 decimals, the per-report averages and median hours to 1.
+- **Conversations:** every non-deleted elder-side comment written in the period on a thread of the group's reports is
+  one wait; its reply is the first non-deleted leaders-side comment in the same thread **after** it (any leader, any
+  time, even after the period). `unanswered` counts the elder comments with none. A leaders-side comment before the
+  elder one is not a reply. `side` is the stored column (`comment_side` at write time).
+- **People reached** reuses Part 1's `touches_query`, which gained a `between` bound on every branch (a touch dated
+  inside the period, both ends included). The roster is Part 1's `people_of_groups_query` (leaders excluded, the
+  viewer's own member excluded), so for my-activity it is what the caller can see; an elders-only entry does not
+  count for a leader (tested through the route).
+- **Visibility for non-elder callers:** conversation numbers are computed only for groups in the caller's observation
+  audience (`conversation_group_ids`; otherwise 0 and null); `observationsPerReport` is null for a group outside it.
+  `itemsPerReport` counts every item (prayer, praise and follow-up together, as the spec says).
+- **Per leader:** `wrote` = done entries they authored with `occurred_on` in the period (a completed plan included);
+  `tookPart` = done entries in the period they are named on in "with whom" (care rule 3), whoever wrote them; `plans`
+  are the **author's** plans dated in the period: `done` (status done with `completed_at` set), `cancelled`, and
+  `pastDue` (still planned: the period ends yesterday, so a planned entry in it is always past due). Entries and cares
+  go through the viewer's visibility conditions (`care_log_visible_condition`, `care_visible_condition`), so an elder
+  sees all and a leader sees what the care rules let them.
+- **Cares:** owned today through `care_case_owners.member_id`, status open or monitoring; overdue is
+  `next_check_in_on < today` (care rule 23, the condition `case_lists._overdue` uses).
+- **Groups:** every open group (a group with no leader today is listed with `leaders: []`); `groupId` of an unknown or
+  closed group is 404 `group`. For my-activity the groups are the open groups the caller leads or co-leads today, and
+  the caller is the only leader listed in them and in `leaders`. A scoped caller leading nothing gets empty lists.
+- **Query count** (elder): groups, leaders, report window (`recent_meetings`: report dates, leadership), report stats,
+  church-wide weeks, elder comments, roster, touches, then four for the leaders: about 14 queries plus the care
+  context's, none per group or person.
+- **Timing** (elder, full dev seed, 7 groups and 13 leaders, `TestClient`, read only): first request of a process about
+  360 ms (warm-up), then 52-61 ms at 8 and at 26 weeks; a leader's my-activity at 26 weeks 59-67 ms.
+- **Tests:** pure rules (median, share within 2 days, church-wide week, notes per report, reply hours, unanswered); DB:
+  expected/filed/notHeld/notFiled with a church-wide no-meeting week, period boundaries, a meeting without a leader
+  that day, reply hours with deleted and out-of-period comments, people reached for an elder vs a leader, leaders
+  (co-leader, former leader, closed group), care log wrote / tookPart / plans, conversation comments, cares owned and
+  overdue, and the routes (shape, `weeks` 422, `groupId` 404, 403 for a leader and for no permissions on the elder
+  route, my-activity for a leader and a deacon, 403 for the elder, 409 unlinked, empty for a leader of nothing).
+
+### For the other repos (Part 2)
+
+- **staff-app:** regenerate the API types. Both routes return `{ from, to, weeks, groups, leaders }`. A group is
+  `{ smallGroup { id, name }, leaders [{ memberId, name, role: "leader" | "co_leader" }], reports { expected, filed,
+  notHeld, notFiled, medianDaysToSubmit | null, submittedWithin2DaysShare | null, observationsPerReport | null,
+  itemsPerReport | null }, conversations { medianReplyHours | null, unanswered }, peopleReached { reached, roster } }`;
+  a leader is `{ member { id, name }, groupIds, careLog { wrote, tookPart, plans { done, cancelled, pastDue } },
+  conversationComments, cares { owned, overdue } }`. Errors: 403 (no permission, or a full role on my-activity), 404
+  `group` (leader-activity only), 409 `member` (my-activity without a linked member), 422 `weeks`. `weeks` defaults to
+  8 when absent; any other value than 4, 8, 12, 26 is 422, not a silent fallback, so the page should validate before
+  calling.
 - **auth-server:** nothing.
