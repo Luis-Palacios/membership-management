@@ -14,6 +14,7 @@ from membership_management.data.seed.context import MANAGUA_TZ, SeedContext, See
 from membership_management.data.seed.guests import seed_guests
 from membership_management.data.seed.inactive_guests import seed_inactive_guests
 from membership_management.data.seed.inactive_members import seed_inactive_members
+from membership_management.data.seed.insights import seed_insights
 from membership_management.data.seed.members import seed_members
 from membership_management.data.seed.no_meeting_weeks import seed_no_meeting_week
 from membership_management.data.seed.report_drafts import seed_report_drafts
@@ -44,6 +45,8 @@ SEEDERS: list[Seeder] = [
     seed_care_log,
     # Part 2: cares, moving three of the care log's entries inside the story's care.
     seed_cares,
+    # Extra members only: one example of each reason of *People to check on*.
+    seed_insights,
 ]
 
 DEFAULT_RNG_SEED = 2026
