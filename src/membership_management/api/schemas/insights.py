@@ -7,6 +7,7 @@ from pydantic import Field
 
 from membership_management.api.schemas.base import CamelModel
 from membership_management.data.care.models import CareLogKind
+from membership_management.data.small_groups.models import SmallGroupRole
 
 
 class InsightPersonSchema(CamelModel):
@@ -93,3 +94,91 @@ class PeopleToCheckOnSchema(CamelModel):
     items: list[PersonToCheckOnSchema]
     open_count: int
     checked_count: int
+
+
+# --- Part 2: leader activity -------------------------------------------------------------------------------
+
+
+class ActivityGroupRefSchema(CamelModel):
+    id: int
+    name: str
+
+
+class ActivityLeaderRefSchema(CamelModel):
+    member_id: int
+    name: str
+    # leader or co_leader.
+    role: SmallGroupRole
+
+
+class ActivityReportsSchema(CamelModel):
+    expected: int
+    filed: int
+    not_held: int
+    not_filed: int
+    # null when nothing was submitted.
+    median_days_to_submit: float | None
+    submitted_within_2_days_share: float | None
+    # null when no held report (observations: also when the viewer can't read them).
+    observations_per_report: float | None
+    items_per_report: float | None
+
+
+class ActivityConversationsSchema(CamelModel):
+    # null when no elder comment was answered.
+    median_reply_hours: float | None
+    unanswered: int
+
+
+class PeopleReachedSchema(CamelModel):
+    reached: int
+    roster: int
+
+
+class GroupActivitySchema(CamelModel):
+    small_group: ActivityGroupRefSchema
+    leaders: list[ActivityLeaderRefSchema]
+    reports: ActivityReportsSchema
+    conversations: ActivityConversationsSchema
+    people_reached: PeopleReachedSchema
+
+
+class ActivityMemberSchema(CamelModel):
+    id: int
+    name: str
+
+
+class ActivityPlansSchema(CamelModel):
+    done: int
+    cancelled: int
+    past_due: int
+
+
+class ActivityCareLogSchema(CamelModel):
+    wrote: int
+    took_part: int
+    plans: ActivityPlansSchema
+
+
+class ActivityCaresSchema(CamelModel):
+    owned: int
+    overdue: int
+
+
+class LeaderActivitySchema(CamelModel):
+    member: ActivityMemberSchema
+    group_ids: list[int]
+    care_log: ActivityCareLogSchema
+    conversation_comments: int
+    cares: ActivityCaresSchema
+
+
+class ActivitySchema(CamelModel):
+    """`GET /insights/leader-activity` and `GET /insights/my-activity`. Dates are church dates."""
+
+    # `from` is a Python keyword: the field is `first_day`, sent as `from`.
+    first_day: date = Field(alias="from")
+    to: date
+    weeks: int
+    groups: list[GroupActivitySchema]
+    leaders: list[LeaderActivitySchema]

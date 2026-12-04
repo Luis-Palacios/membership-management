@@ -6,7 +6,7 @@ window (`recent_meetings`) over the period instead of the fixed 28 days.
 """
 
 from collections import defaultdict
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from datetime import date
 
 from sqlalchemy.orm import Session
@@ -15,11 +15,16 @@ from membership_management.data.care.access_rules import CareLogViewer
 from membership_management.data.insights import activity_queries as queries
 from membership_management.data.insights.activity_results import (
     Activity,
+    CareLogCountRow,
+    CaresOwnedRow,
+    CountRow,
     ElderCommentRow,
     GroupActivity,
     GroupLeader,
+    LeaderActivity,
     LeaderRow,
     PeopleReached,
+    PlanNumbers,
     ReportStatRow,
 )
 from membership_management.data.insights.activity_rules import (
@@ -152,6 +157,66 @@ def _people_reached(
     }
 
 
+def _leader_numbers(
+    session: Session,
+    leader_rows: Sequence[LeaderRow],
+    *,
+    viewer: CareLogViewer,
+    first: date,
+    last: date,
+    today: date,
+    church_timezone: str,
+) -> list[LeaderActivity]:
+    """Rules 27-29 for every leader at once: four grouped queries, one row per leader by name."""
+    names: dict[int, str] = {}
+    led: dict[int, set[int]] = defaultdict(set)
+    for row in leader_rows:
+        names[row.member_id] = row.name
+        led[row.member_id].add(row.group_id)
+    if not names:
+        return []
+    ids = sorted(names)
+    care_log = {
+        r.member_id: r
+        for r in all_as(session, queries.care_log_counts_query(viewer, ids, first, last), CareLogCountRow)
+    }
+    took_part = {
+        r.member_id: r.total
+        for r in all_as(session, queries.care_log_took_part_query(viewer, ids, first, last), CountRow)
+    }
+    comments = {
+        r.member_id: r.total
+        for r in all_as(
+            session, queries.conversation_comments_query(ids, first, last, church_timezone), CountRow
+        )
+    }
+    cares = {
+        r.member_id: r for r in all_as(session, queries.cares_owned_query(viewer, ids, today), CaresOwnedRow)
+    }
+    leaders: list[LeaderActivity] = []
+    for member_id in sorted(ids, key=lambda i: (names[i].casefold(), i)):
+        log = care_log.get(member_id)
+        owned = cares.get(member_id)
+        leaders.append(
+            LeaderActivity(
+                member_id=member_id,
+                name=names[member_id],
+                group_ids=sorted(led[member_id]),
+                wrote=log.wrote if log else 0,
+                took_part=took_part.get(member_id, 0),
+                plans=PlanNumbers(
+                    done=log.plans_done if log else 0,
+                    cancelled=log.plans_cancelled if log else 0,
+                    past_due=log.plans_past_due if log else 0,
+                ),
+                conversation_comments=comments.get(member_id, 0),
+                cares_owned=owned.owned if owned else 0,
+                cares_overdue=owned.overdue if owned else 0,
+            )
+        )
+    return leaders
+
+
 def leader_activity(
     session: Session,
     *,
@@ -211,4 +276,13 @@ def leader_activity(
         )
         for g in groups
     ]
+    result.leaders = _leader_numbers(
+        session,
+        leader_rows,
+        viewer=viewer,
+        first=first,
+        last=last,
+        today=today,
+        church_timezone=church_timezone,
+    )
     return result

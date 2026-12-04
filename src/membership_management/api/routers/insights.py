@@ -16,20 +16,35 @@ from membership_management.api.dependencies import MembersSessionDep
 from membership_management.api.jwt_auth import get_current_claims, require_permission
 from membership_management.api.rate_limit import default_user_rate_limit
 from membership_management.api.schemas.insights import (
+    ActivityCareLogSchema,
+    ActivityCaresSchema,
+    ActivityConversationsSchema,
+    ActivityGroupRefSchema,
+    ActivityLeaderRefSchema,
+    ActivityMemberSchema,
+    ActivityPlansSchema,
+    ActivityReportsSchema,
+    ActivitySchema,
     CheckedOnCareLogSchema,
     CheckedOnObservationSchema,
     CheckedOnSchema,
+    GroupActivitySchema,
     InsightGroupSchema,
     InsightPersonSchema,
     LastTouchSchema,
+    LeaderActivitySchema,
     MissedMeetingsReasonSchema,
     NewReasonSchema,
     NoChurchReasonSchema,
+    PeopleReachedSchema,
     PeopleToCheckOnSchema,
     PersonToCheckOnSchema,
     QuietReasonSchema,
     ReasonSchema,
 )
+from membership_management.data.insights.activity_results import Activity
+from membership_management.data.insights.activity_rules import DEFAULT_WEEKS, PERIOD_WEEKS
+from membership_management.data.insights.activity_services import leader_activity
 from membership_management.data.insights.results import CheckedOn, PersonItem, Reason
 from membership_management.data.insights.services import GroupNotReachableError, people_to_check_on
 
@@ -127,3 +142,97 @@ def get_people_to_check_on(
         open_count=result.open_count,
         checked_count=result.checked_count,
     )
+
+
+def _weeks(weeks: int) -> int:
+    """Rule 22: 4, 8, 12 or 26; anything else is 422 `weeks`."""
+    if weeks not in PERIOD_WEEKS:
+        raise HTTPException(
+            status_code=422, detail=f"weeks must be one of {', '.join(str(w) for w in PERIOD_WEEKS)}."
+        )
+    return weeks
+
+
+def _activity(activity: Activity) -> ActivitySchema:
+    return ActivitySchema(
+        first_day=activity.first_day,
+        to=activity.last_day,
+        weeks=activity.weeks,
+        groups=[
+            GroupActivitySchema(
+                small_group=ActivityGroupRefSchema(id=g.group_id, name=g.group_name),
+                leaders=[
+                    ActivityLeaderRefSchema(member_id=x.member_id, name=x.name, role=x.role)
+                    for x in g.leaders
+                ],
+                reports=ActivityReportsSchema(
+                    expected=g.reports.expected,
+                    filed=g.reports.filed,
+                    not_held=g.reports.not_held,
+                    not_filed=g.reports.not_filed,
+                    median_days_to_submit=g.reports.median_days_to_submit,
+                    submitted_within_2_days_share=g.reports.submitted_within_2_days_share,
+                    observations_per_report=g.reports.observations_per_report,
+                    items_per_report=g.reports.items_per_report,
+                ),
+                conversations=ActivityConversationsSchema(
+                    median_reply_hours=g.conversations.median_reply_hours,
+                    unanswered=g.conversations.unanswered,
+                ),
+                people_reached=PeopleReachedSchema(
+                    reached=g.people_reached.reached, roster=g.people_reached.roster
+                ),
+            )
+            for g in activity.groups
+        ],
+        leaders=[
+            LeaderActivitySchema(
+                member=ActivityMemberSchema(id=x.member_id, name=x.name),
+                group_ids=x.group_ids,
+                care_log=ActivityCareLogSchema(
+                    wrote=x.wrote,
+                    took_part=x.took_part,
+                    plans=ActivityPlansSchema(
+                        done=x.plans.done, cancelled=x.plans.cancelled, past_due=x.plans.past_due
+                    ),
+                ),
+                conversation_comments=x.conversation_comments,
+                cares=ActivityCaresSchema(owned=x.cares_owned, overdue=x.cares_overdue),
+            )
+            for x in activity.leaders
+        ],
+    )
+
+
+@router.get(
+    "/leader-activity",
+    name="leader_activity",
+    description=(
+        "Per open group and per leader over the last 4, 8, 12 or 26 weeks: reports filed and how soon, notes "
+        "written, care logged, conversation replies, cares owned and the share of people reached. For "
+        "`smallGroups: all`. No ranking."
+    ),
+    dependencies=[Depends(require_permission("smallGroups", "all"))],
+)
+def get_leader_activity(
+    db: MembersSessionDep,
+    scope: SmallGroupScopeDep,
+    ctx: CareContextDep,
+    weeks: Annotated[int, Query()] = DEFAULT_WEEKS,
+    group_id: Annotated[int | None, Query(alias="groupId")] = None,
+) -> ActivitySchema:
+    period_weeks = _weeks(weeks)
+    try:
+        activity = leader_activity(
+            db,
+            viewer=ctx.viewer,
+            scope=scope,
+            observation_groups=ctx.observation_groups,
+            today=church_today(),
+            church_timezone=api_settings.church_timezone,
+            weeks=period_weeks,
+            group_id=group_id,
+        )
+    except GroupNotReachableError as exc:
+        raise HTTPException(status_code=404, detail="Small group not found.") from exc
+    return _activity(activity)

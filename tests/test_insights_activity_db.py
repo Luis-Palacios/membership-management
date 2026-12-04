@@ -8,10 +8,15 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 from care_db_support import CareDbTestCase
+from fastapi.testclient import TestClient
 
-from membership_management.data.care.models import CareLogStatus, CareLogVisibility
+from membership_management.api.dependencies import get_members_db
+from membership_management.api.jwt_auth import AuthClaims, get_current_claims
+from membership_management.api.main import app
+from membership_management.data.care.models import CareLogStatus, CareLogVisibility, CareStatus
 from membership_management.data.insights.activity_services import GroupNotReachableError, leader_activity
 from membership_management.data.small_groups.access_rules import SmallGroupScope
 from membership_management.data.small_groups.models import (
@@ -42,7 +47,9 @@ def at(day: date, hour: int = 18) -> datetime:
     return datetime.combine(day, time(hour), UTC)
 
 
-class ActivityDbTest(CareDbTestCase):
+class ActivityFixtures(CareDbTestCase):
+    """The rows the activity tests share: an elder, a leader and a group that meets on Tuesdays."""
+
     def setUp(self) -> None:
         super().setUp()
         self.elder = self.member("Erin Elder", "user-elder")
@@ -162,6 +169,8 @@ class ActivityDbTest(CareDbTestCase):
     def leader_row(self, result: Activity | None = None) -> LeaderActivity:
         return next(x for x in (result or self.activity()).leaders if x.member_id == self.leader.id)
 
+
+class ActivityDbTest(ActivityFixtures):
     # --- rule 24: reports --------------------------------------------------------------------------------
 
     def file_two_months(self) -> None:
@@ -305,3 +314,217 @@ class ActivityDbTest(CareDbTestCase):
         self.assertNotIn(closed.id, [g.group_id for g in self.activity().groups])
         with self.assertRaises(GroupNotReachableError):
             self.activity(full=True, group_id=closed.id)
+
+    # --- rule 23: who is counted -------------------------------------------------------------------------
+
+    def test_leaders_are_the_active_leaders_and_co_leaders_of_open_groups(self) -> None:
+        co = self.member("Cora Co-leader")
+        former = self.member("Fred Former")
+        self.db.add(
+            SmallGroupMember.for_group(
+                self.grp, member_id=co.id, role=SmallGroupRole.CO_LEADER, joined_at=date(2026, 3, 1)
+            )
+        )
+        self.db.add(
+            SmallGroupMember.for_group(
+                self.grp,
+                member_id=former.id,
+                role=SmallGroupRole.LEADER,
+                joined_at=date(2025, 1, 1),
+                left_at=date(2026, 2, 1),
+            )
+        )
+        self.join(self.member("Plain Member"))
+        self.db.flush()
+        result = self.activity()
+        self.assertEqual(["Cora Co-leader", "Lena Leader"], [x.name for x in result.leaders])
+        self.assertEqual(
+            [("Cora Co-leader", SmallGroupRole.CO_LEADER), ("Lena Leader", SmallGroupRole.LEADER)],
+            [(x.name, x.role) for x in self.mine(result).leaders],
+        )
+        self.assertEqual([self.grp.id], self.leader_row(result).group_ids)
+
+    def test_my_activity_is_the_caller_only(self) -> None:
+        co = self.member("Cora Co-leader")
+        self.db.add(
+            SmallGroupMember.for_group(
+                self.grp, member_id=co.id, role=SmallGroupRole.CO_LEADER, joined_at=date(2026, 3, 1)
+            )
+        )
+        self.db.flush()
+        mine = self.activity(full=False)
+        self.assertEqual(["Lena Leader"], [x.name for x in mine.leaders])
+        self.assertEqual(["Lena Leader"], [x.name for g in mine.groups for x in g.leaders])
+        # A group they don't lead isn't theirs.
+        self.group("Other", [], leader=self.member("Other Leader"))
+        self.assertEqual([self.grp.id], [g.group_id for g in self.activity(full=False).groups])
+
+    # --- rule 27: care log ---------------------------------------------------------------------------
+
+    def test_care_log_wrote_took_part_and_plans(self) -> None:
+        about = self.attendee(0)
+        in_period = TODAY - timedelta(days=10)
+        self.entry(self.leader, [about], occurred_on=in_period)
+        self.entry(self.leader, [about], occurred_on=in_period - timedelta(days=1))
+        self.entry(self.leader, [about], occurred_on=in_period, deleted=True)
+        self.entry(self.leader, [about], occurred_on=TODAY - timedelta(days=90))  # before the period
+        self.entry(self.leader, [about], occurred_on=TODAY)  # the period ends yesterday
+        # An elder's entry naming the leader in "with whom" counts as took part, whoever may read it.
+        self.entry(
+            self.elder,
+            [about],
+            participants=[self.leader],
+            visibility=CareLogVisibility.PRIVATE,
+            occurred_on=in_period,
+        )
+        # Plans dated in the period: one completed, one cancelled, one still planned (past due).
+        completed = self.entry(self.leader, [about], occurred_on=in_period)
+        completed.completed_at = at(in_period)
+        self.entry(self.leader, [about], status=CareLogStatus.CANCELLED, occurred_on=in_period)
+        self.entry(self.leader, [about], status=CareLogStatus.PLANNED, occurred_on=in_period)
+        # A plan for the future is not in the period.
+        self.entry(self.leader, [about], status=CareLogStatus.PLANNED, occurred_on=TODAY + timedelta(days=3))
+        self.db.flush()
+        row = self.leader_row()
+        self.assertEqual(3, row.wrote)  # two entries and the completed plan
+        self.assertEqual(1, row.took_part)
+        self.assertEqual((1, 1, 1), (row.plans.done, row.plans.cancelled, row.plans.past_due))
+
+    def test_the_leader_sees_their_own_numbers_the_same_way(self) -> None:
+        about = self.attendee(0)
+        self.entry(self.leader, [about], occurred_on=TODAY - timedelta(days=5))
+        self.entry(
+            self.elder,
+            [about],
+            participants=[self.leader],
+            visibility=CareLogVisibility.PRIVATE,
+            occurred_on=TODAY - timedelta(days=5),
+        )
+        row = self.leader_row(self.activity(full=False))
+        self.assertEqual((1, 1), (row.wrote, row.took_part))
+
+    # --- rule 28: conversations ------------------------------------------------------------------------
+
+    def test_conversation_comments_are_the_leaders_side_ones_they_wrote(self) -> None:
+        report = self.report(date(2026, 12, 1))
+        thread = self.thread(report, self.attendee(0))
+        other = self.thread(report, self.member("Someone Else"))
+        self.comment(thread, self.leader, "leaders", at(date(2026, 12, 2)))
+        self.comment(other, self.leader, "leaders", at(date(2026, 12, 3)))
+        self.comment(thread, self.leader, "leaders", at(date(2026, 12, 3)), deleted=True)
+        self.comment(thread, self.leader, "leaders", at(date(2026, 9, 3)))  # before the period
+        self.comment(thread, self.elder, "elders", at(date(2026, 12, 2)))  # not a leader's comment
+        self.assertEqual(2, self.leader_row().conversation_comments)
+
+    # --- rule 29: cares ---------------------------------------------------------------------------------
+
+    def test_cares_owned_and_overdue(self) -> None:
+        about = self.attendee(0)
+        self.care(self.elder, [about], owners=[self.leader], check_in=TODAY - timedelta(days=2))
+        self.care(self.elder, [about], owners=[self.leader], check_in=TODAY)  # due, not overdue
+        self.care(
+            self.elder,
+            [about],
+            owners=[self.leader],
+            check_in=TODAY - timedelta(days=9),
+            status=CareStatus.MONITORING,
+        )
+        self.care(self.elder, [about], owners=[self.leader], status=CareStatus.CLOSED)
+        self.care(self.elder, [about], owners=[self.elder], check_in=TODAY - timedelta(days=2))
+        row = self.leader_row()
+        self.assertEqual((3, 2), (row.cares_owned, row.cares_overdue))
+        mine = self.leader_row(self.activity(full=False))
+        self.assertEqual((3, 2), (mine.cares_owned, mine.cares_overdue))
+
+
+ELDER_PERMS = {
+    "smallGroups": ["view", "all"],
+    "smallGroupReports": ["view", "viewObservations"],
+    "careLog": ["view", "all", "create"],
+    "care": ["view", "all"],
+    "members": ["view", "all"],
+}
+LEADER_PERMS = {
+    "smallGroups": ["view"],
+    "smallGroupReports": ["view"],
+    "careLog": ["view", "create"],
+    "members": ["view"],
+}
+
+
+class ActivityRouteTest(ActivityFixtures):
+    """The two routes through `TestClient`, with the claims overridden."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.claims = AuthClaims(sub="user-elder", role="elder", perms=ELDER_PERMS)
+        app.dependency_overrides[get_members_db] = lambda: self.db
+        app.dependency_overrides[get_current_claims] = lambda: self.claims
+        patcher = patch("membership_management.api.routers.insights.church_today", return_value=TODAY)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.client = TestClient(app)
+
+    def tearDown(self) -> None:
+        app.dependency_overrides.clear()
+        super().tearDown()
+
+    def as_leader(self, sub: str = "user-leader") -> None:
+        self.claims = AuthClaims(sub=sub, role="smallGroupLeader", perms=LEADER_PERMS)
+
+    def test_an_elder_gets_every_group_and_leader_in_the_contract_shape(self) -> None:
+        response = self.client.get("/insights/leader-activity?weeks=8")
+        self.assertEqual(200, response.status_code)
+        body = response.json()
+        self.assertEqual(("2026-10-09", "2026-12-03", 8), (body["from"], body["to"], body["weeks"]))
+        group = next(g for g in body["groups"] if g["smallGroup"]["id"] == self.grp.id)
+        self.assertEqual(
+            {"id": self.leader.id, "name": "Lena Leader", "role": "leader"},
+            {
+                "id": group["leaders"][0]["memberId"],
+                "name": group["leaders"][0]["name"],
+                "role": group["leaders"][0]["role"],
+            },
+        )
+        self.assertEqual(
+            {
+                "expected",
+                "filed",
+                "notHeld",
+                "notFiled",
+                "medianDaysToSubmit",
+                "submittedWithin2DaysShare",
+                "observationsPerReport",
+                "itemsPerReport",
+            },
+            set(group["reports"]),
+        )
+        self.assertEqual({"medianReplyHours", "unanswered"}, set(group["conversations"]))
+        self.assertEqual({"reached", "roster"}, set(group["peopleReached"]))
+        leader = next(x for x in body["leaders"] if x["member"]["id"] == self.leader.id)
+        self.assertEqual(["careLog", "cares", "conversationComments", "groupIds", "member"], sorted(leader))
+        self.assertEqual({"wrote", "tookPart", "plans"}, set(leader["careLog"]))
+        self.assertEqual({"done", "cancelled", "pastDue"}, set(leader["careLog"]["plans"]))
+
+    def test_weeks_defaults_to_8_and_only_4_8_12_26_are_allowed(self) -> None:
+        self.assertEqual(8, self.client.get("/insights/leader-activity").json()["weeks"])
+        for weeks in (4, 12, 26):
+            self.assertEqual(200, self.client.get(f"/insights/leader-activity?weeks={weeks}").status_code)
+        for weeks in ("5", "0", "-8", "x"):
+            response = self.client.get(f"/insights/leader-activity?weeks={weeks}")
+            self.assertEqual(422, response.status_code, weeks)
+            self.assertIn("weeks", str(response.json()["detail"]))
+
+    def test_group_id_filters_and_an_unknown_one_is_404_group(self) -> None:
+        self.group("Other", [], leader=self.member("Other Leader"))
+        body = self.client.get(f"/insights/leader-activity?groupId={self.grp.id}").json()
+        self.assertEqual([self.grp.id], [g["smallGroup"]["id"] for g in body["groups"]])
+        response = self.client.get("/insights/leader-activity?groupId=999999999")
+        self.assertEqual(404, response.status_code)
+        self.assertIn("group", response.json()["detail"])
+
+    def test_only_small_groups_all_may_read_leader_activity(self) -> None:
+        self.as_leader()
+        self.assertEqual(403, self.client.get("/insights/leader-activity").status_code)
+        self.claims = AuthClaims(sub="user-elder", role="member", perms={})
+        self.assertEqual(403, self.client.get("/insights/leader-activity").status_code)

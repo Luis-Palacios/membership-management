@@ -90,6 +90,7 @@ also has (`ownProfile: update`); `pending` has nothing.
 | `GET`, `POST /small-group-reports/{id}/care-drafts`, `PATCH`, `DELETE …/{draftId}` | `careLog: create` + a linked member (409 `link`) + a report the caller may see as a draft (404); only the writer's own queued entries (another's id is 404); a submitted report refuses writes (409 `submitted`); 422 `row` (not on the attendance list), `too_many` (20 per writer) and `POST /care-log`'s codes | ✓ (own only) | ✓ (own only) |
 | `GET /small-group-reports/{id}/care-log` | `careLog: view` + `smallGroupReports: view`; a **submitted** report the caller can read (404); entries through the visibility rule below | ✓ | what the rule shows |
 | `GET /insights/people-to-check-on?groupId=` | `smallGroups: view` (403 otherwise); `groupId` outside the caller's small group scope or unknown: 404 `group`. Each viewer counts only the touches they can see (see *Insights*) | ✓ (every open group) | the groups they lead |
+| `GET /insights/leader-activity?weeks=&groupId=` | `smallGroups: all` (403 otherwise); `weeks` not 4, 8, 12 or 26: 422 `weeks`; `groupId` not an open group: 404 `group` | ✓ (every open group and leader) | 403 |
 | `GET /me` | none (any valid JWT) | ✓ | ✓ |
 | `PATCH /me/member` | `ownProfile: update`; own linked member only, no scope, no `email` | ✓ | ✓ |
 | `GET`, `PUT /me/notification-preferences` | none (any valid JWT): the caller's own email switches (Conversations, Submitted reports, Weekly report reminders) | ✓ | ✓ |
@@ -376,6 +377,25 @@ observation audience) plus the small group scope.
 - **Cost:** about seven set-based queries over every group in scope, none per person or per group: the people, one
   window-function query for every group's latest 12 held reports with attendance, the last attended date for people on a
   streak, the touches, the care log evidence, and `viewable_people`'s two.
+
+### Part 2: leader activity
+
+`GET /insights/leader-activity` (`data/insights/activity_*.py`: `activity_queries.py`, pure `activity_rules.py`,
+`activity_services.py`). Read-only, computed on read, ending yesterday over the last 4, 8, 12 or 26 weeks.
+
+- **Per group** (every open group, by name): reports over the period reuse reports rule 10's meeting window
+  (`recent_meetings`, any period instead of the fixed 28 days): `expected`, `filed`, `notHeld`, `notFiled`, with a
+  church-wide no meeting (a report still linked to a `small_group_no_meeting_weeks` row, or a meeting with no report in
+  such a week) left out of `expected`; days to submit (church date of `submitted_at` minus the report's `meeting_date`:
+  median and the share within 2 days); observations and items per held report. Conversations: median hours from an
+  elder-side comment to the next leaders-side one in its thread, and the elder comments with no such reply. People
+  reached: the group's people today (the Part 1 roster) with a touch dated in the period, using the Part 1 touches query
+  with a date bound.
+- **Per leader** (active leaders and co-leaders of open groups, by name): care log entries written, took part in and
+  plans (done, cancelled, still past due); leaders-side comments written; cares owned (open or monitoring) and how many
+  have an overdue check-in. Four grouped queries for all the leaders.
+- **Visibility:** the viewer's `CareLogViewer` and observation audience decide what counts (care log entries, cares,
+  touches; observations per report and conversation numbers are null or empty for a group outside the audience).
 
 ## Infra / deployment target
 - Docker → Kubernetes → Terraform, deployed to AWS or GCP.
