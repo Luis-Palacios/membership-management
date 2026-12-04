@@ -12,6 +12,7 @@ from membership_management.data.insights.rules import (
     no_church_run,
     reason_sort_key,
     reasons_for,
+    unbroken_start,
 )
 from membership_management.data.insights.services import _checked_on
 from membership_management.data.small_groups.services import church_sunday
@@ -57,6 +58,27 @@ def reasons(
 
 def kinds(found: list[Reason]) -> list[str]:
     return [r.kind for r in found]
+
+
+class UnbrokenStartTest(unittest.TestCase):
+    def test_a_role_change_is_the_same_stay(self) -> None:
+        # Co-leader for 3 years until 10 days ago, then a plain member: the stay began 3 years ago.
+        ended = [(date(2023, 12, 1), TODAY - timedelta(days=10))]
+        self.assertEqual(date(2023, 12, 1), unbroken_start(TODAY - timedelta(days=10), ended))
+
+    def test_several_role_changes_chain(self) -> None:
+        ended = [(date(2025, 6, 1), date(2026, 1, 1)), (date(2024, 1, 1), date(2025, 6, 1))]
+        self.assertEqual(date(2024, 1, 1), unbroken_start(date(2026, 1, 1), ended))
+
+    def test_a_gap_is_a_new_join(self) -> None:
+        ended = [(date(2025, 1, 1), date(2025, 6, 1))]
+        self.assertEqual(date(2026, 1, 1), unbroken_start(date(2026, 1, 1), ended))
+        self.assertEqual(date(2026, 1, 1), unbroken_start(date(2026, 1, 1), []))
+
+    def test_such_a_person_is_not_new_and_can_be_quiet(self) -> None:
+        start = unbroken_start(TODAY - timedelta(days=10), [(date(2023, 12, 1), TODAY - timedelta(days=10))])
+        found = reasons(marks((True, True), (True, True)), joined=start)
+        self.assertEqual(["quiet"], kinds(found))
 
 
 class MissedMeetingsTest(unittest.TestCase):

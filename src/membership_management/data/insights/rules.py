@@ -37,6 +37,18 @@ class NoChurchRun:
     latest: Mark
 
 
+def unbroken_start(joined_at: date, ended: Sequence[tuple[date, date]]) -> date:
+    """When this person's unbroken time in the group began. A role change closes a period and opens the next
+    on the same day, so a period that ended on the day this one began is the same stay: walk back through
+    them. `ended` is the person's closed `(joined_at, left_at)` periods in this group, any role. Leaving and
+    coming back later is a new join."""
+    start = joined_at
+    by_end = {left: joined for joined, left in sorted(ended)}
+    while start in by_end and by_end[start] < start:
+        start = by_end[start]
+    return start
+
+
 def missed_run(marks: Sequence[Mark]) -> MissedRun | None:
     """Reports rule 11 (the same count as `missed_streaks_by_person`): the leading run of
     `attended_group` not true, newest report first, with the newest report of it. `marks` is one

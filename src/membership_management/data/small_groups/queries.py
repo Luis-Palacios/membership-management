@@ -5,6 +5,7 @@ from sqlalchemy import (
     ColumnElement,
     Integer,
     Select,
+    Subquery,
     and_,
     case,
     cast,
@@ -300,27 +301,43 @@ def group_drafts_count_query(small_group_id: int) -> Select:
 def recent_attendance_marks_query(small_group_id: int, before: date, report_limit: int) -> Select:
     """Attendance rows of the group's latest `report_limit` held reports strictly before `before`, newest
     first. A no meeting has no attendance, so it must not take one of the window's slots."""
-    latest_reports = (
-        select(SmallGroupReport.id)
-        .where(
-            SmallGroupReport.small_group_id == small_group_id,
-            SmallGroupReport.meeting_date < before,
-            SmallGroupReport.held.is_(True),
-            submitted_report_condition(),
-        )
-        .order_by(SmallGroupReport.meeting_date.desc())
-        .limit(report_limit)
-    )
+    latest = latest_held_reports([small_group_id], before, report_limit)
     return (
         select(
             SmallGroupReportAttendance.member_id.label("member_id"),
             SmallGroupReportAttendance.guest_id.label("guest_id"),
             SmallGroupReportAttendance.attended_group.label("attended_group"),
         )
-        .join(SmallGroupReport, SmallGroupReport.id == SmallGroupReportAttendance.report_id)
-        .where(SmallGroupReportAttendance.report_id.in_(latest_reports))
-        .order_by(SmallGroupReport.meeting_date.desc())
+        .join(latest, latest.c.report_id == SmallGroupReportAttendance.report_id)
+        .order_by(latest.c.meeting_date.desc())
     )
+
+
+def latest_held_reports(group_ids: Collection[int], before: date, report_limit: int) -> Subquery:
+    """The window reports rule 11 reads: each group's latest `report_limit` held, submitted reports strictly
+    before `before`, as `report_id`, `group_id`, `meeting_date` and `rank` (1 is the group's newest). The one
+    definition of that window: the missed streak, and the insights built on it, read it."""
+    ranked = (
+        select(
+            SmallGroupReport.id.label("report_id"),
+            SmallGroupReport.small_group_id.label("group_id"),
+            SmallGroupReport.meeting_date.label("meeting_date"),
+            func.row_number()
+            .over(
+                partition_by=SmallGroupReport.small_group_id,
+                order_by=SmallGroupReport.meeting_date.desc(),
+            )
+            .label("rank"),
+        )
+        .where(
+            SmallGroupReport.small_group_id.in_(group_ids),
+            SmallGroupReport.meeting_date < before,
+            SmallGroupReport.held.is_(True),
+            submitted_report_condition(),
+        )
+        .subquery("ranked")
+    )
+    return select(ranked).where(ranked.c.rank <= report_limit).subquery("latest_reports")
 
 
 def guests_last_attended_query(guest_ids: Sequence[int]) -> Select:

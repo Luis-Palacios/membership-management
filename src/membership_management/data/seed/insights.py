@@ -21,8 +21,7 @@ from membership_management.data.small_groups.models import (
 )
 from membership_management.data.small_groups.queries import submitted_report_condition
 
-# The member group the examples are set in: the first one with a meeting day (the leaders of the first
-# group are the ones a browser check usually signs in as).
+# The examples need this many of the group's latest reports (and use at most REPORTS_USED of them).
 MIN_REPORTS = 5
 REPORTS_USED = 6
 
@@ -37,6 +36,8 @@ def seed_insights(ctx: SeedContext) -> None:
     random numbers, so it can run last without moving anything. Dates are relative to today.
     """
     session, today = ctx.session, ctx.today
+    # The member group the examples are set in: the first one with a meeting day (the leaders of the first
+    # group are the ones a browser check usually signs in as).
     group = session.scalars(
         select(SmallGroup)
         .where(

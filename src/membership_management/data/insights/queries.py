@@ -34,6 +34,7 @@ from membership_management.data.small_groups.access_rules import SmallGroupScope
 from membership_management.data.small_groups.models import (
     ReportConversation,
     ReportConversationComment,
+    ReportSection,
     SmallGroup,
     SmallGroupMember,
     SmallGroupReport,
@@ -42,7 +43,7 @@ from membership_management.data.small_groups.models import (
     SmallGroupReportItemPerson,
     SmallGroupRole,
 )
-from membership_management.data.small_groups.queries import submitted_report_condition
+from membership_management.data.small_groups.queries import latest_held_reports, submitted_report_condition
 
 
 def people_of_groups_query(group_ids: Collection[int] | None, own_member_id: int | None) -> Select:
@@ -80,28 +81,9 @@ def people_of_groups_query(group_ids: Collection[int] | None, own_member_id: int
 
 def attendance_window_query(group_ids: Collection[int], before: date, report_limit: int) -> Select:
     """Every group's latest `report_limit` held, submitted reports strictly before `before`, with each
-    person's attendance row: `recent_attendance_marks_query` for all groups in one query. A no meeting has
-    no attendance, so it never takes a slot of the window. `rank` 1 is a group's newest report."""
-    ranked = (
-        select(
-            SmallGroupReport.id.label("report_id"),
-            SmallGroupReport.small_group_id.label("group_id"),
-            SmallGroupReport.meeting_date.label("meeting_date"),
-            func.row_number()
-            .over(
-                partition_by=SmallGroupReport.small_group_id,
-                order_by=SmallGroupReport.meeting_date.desc(),
-            )
-            .label("rank"),
-        )
-        .where(
-            SmallGroupReport.small_group_id.in_(group_ids),
-            SmallGroupReport.meeting_date < before,
-            SmallGroupReport.held.is_(True),
-            submitted_report_condition(),
-        )
-        .subquery("ranked")
-    )
+    person's attendance row. The window itself is `latest_held_reports`, the one `missed_streaks_by_person`
+    reads (reports rule 11). `rank` 1 is a group's newest report."""
+    ranked = latest_held_reports(group_ids, before, report_limit)
     observation = SmallGroupReportAttendance.observation
     return (
         select(
@@ -116,8 +98,25 @@ def attendance_window_query(group_ids: Collection[int], before: date, report_lim
             and_(observation.is_not(None), func.btrim(observation) != "").label("has_observation"),
         )
         .join(SmallGroupReportAttendance, SmallGroupReportAttendance.report_id == ranked.c.report_id)
-        .where(ranked.c.rank <= report_limit)
         .order_by(ranked.c.group_id, ranked.c.rank)
+    )
+
+
+def closed_periods_query(
+    group_ids: Collection[int], member_ids: Collection[int], guest_ids: Collection[int]
+) -> Select:
+    """The ended periods (any role) of these people in these groups, for chaining a role change into one
+    unbroken stay (`rules.unbroken_start`)."""
+    return select(
+        SmallGroupMember.small_group_id.label("group_id"),
+        SmallGroupMember.member_id.label("member_id"),
+        SmallGroupMember.guest_id.label("guest_id"),
+        SmallGroupMember.joined_at.label("joined_at"),
+        SmallGroupMember.left_at.label("left_at"),
+    ).where(
+        SmallGroupMember.left_at.is_not(None),
+        SmallGroupMember.small_group_id.in_(group_ids),
+        _about(SmallGroupMember.member_id, SmallGroupMember.guest_id, member_ids, guest_ids),
     )
 
 
@@ -235,8 +234,17 @@ def touches_query(
         )
     )
 
-    # A tag of them in an item of a held, submitted report in the reports scope.
+    # A tag of them in an item of a held, submitted report in the reports scope; as in the person timeline,
+    # a follow-up item only counts inside the observation audience (prayer and praise anywhere in scope).
     if report_scope is None or report_scope:
+        follow_up_visible = (
+            true()
+            if observation_groups is None
+            else or_(
+                SmallGroupReportItem.section != ReportSection.FOLLOW_UP,
+                SmallGroupReport.small_group_id.in_(observation_groups),
+            )
+        )
         parts.append(
             select(
                 SmallGroupReportItemPerson.member_id.label("member_id"),
@@ -250,6 +258,7 @@ def touches_query(
                 SmallGroupReport.held.is_(True),
                 submitted_report_condition(),
                 _in_groups(SmallGroupReport.small_group_id, report_scope),
+                follow_up_visible,
                 _about(
                     SmallGroupReportItemPerson.member_id,
                     SmallGroupReportItemPerson.guest_id,

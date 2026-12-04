@@ -34,12 +34,13 @@ routes stay plain `def`, and every route names its permission.
 
 | Stage | Status | Commit |
 | --- | --- | --- |
-| 0. Handoff (this file) | ✅ | the commit "Add the insights API handoff" |
+| 0. Handoff (this file) | ✅ | `2dcf4aa` |
 | **Part 1, branch `feature/insights`** (spec rules 1-21, 33, 34) | | |
 | 1. `data/insights/` queries: people of groups, touches, attendance window | ✅ | `d6057a4` |
 | 2. Reasons, checked on and order (pure rules + service) | ✅ | `c309fe7` |
 | 3. Router, schemas, errors, route table | ✅ | `ca82d01` |
-| 4. Seed examples for any reason without one | ✅ | the commit "Seed one example of each reason to check on someone" |
+| 4. Seed examples for any reason without one | ✅ | `d215e31` |
+| Review fixes (Part 1): a role change is not a new join, DB tests for rule 2 and *Checked on*, one shared report window, follow-up tags only in the audience, notes | ✅ | the commit "Address the insights Part 1 review" |
 | **Part 2, later branch** (spec rules 22-32) | | |
 | 5. Leader activity: per-group reports, conversations, people reached | not started | |
 | 6. Per-leader numbers, `GET /insights/leader-activity` | not started | |
@@ -129,7 +130,21 @@ Part 1, built December 4, 2026. What was built follows the spec; where it chose 
   cares use the care conditions. Two viewers can disagree about one person (rule 2): on the seed, an elder
   sees two guests as *quiet* less than the group's leader does, because the elder sees touches the leader
   can't.
-- **A role change inside a group** (co-leader back to member) starts a new period, so `new` counts from it.
+- **A role change is not a new join (review fix).** `new`, `joinedAt`, the "since joining" cut of `lastAttended`
+  and the 30-day `quiet` threshold use the start of the person's unbroken stay: periods in the same group
+  are chained while one's `left_at` equals the next one's `joined_at` (`rules.unbroken_start`, one extra
+  query, `closed_periods_query`). Leaving and coming back later is a new join.
+- **Quiet boundary (decided):** `quiet` needs `today - lastTouch >= 60` days (`QUIET_DAYS`), so a touch exactly
+  60 days ago no longer counts as recent; "more than 30 days in the group" is days > 30.
+- **Follow-up tags (review fix):** a tag in a follow-up item is a touch only inside the observation audience
+  (`conversation_group_ids`), as in the person timeline; prayer and praise tags count for any group in the
+  small group scope (spec rule 2: the reports scope; the timeline shows them for any group, which for a
+  scoped viewer I did not copy, so a leader never gets a touch from a group they don't lead).
+- **One report window:** `latest_held_reports` in `data/small_groups/queries.py` is the single definition of
+  reports rule 11's window (held, submitted, before a date, newest N per group, with a rank);
+  `recent_attendance_marks_query` (so `missed_streaks_by_person`) and `attendance_window_query` both read it.
+- **`care_log_entries.author_member_id` is NOT NULL** (`Mapped[int]`, always set: logging needs a linked
+  member), so `care_evidence_query` keeps its inner join and `byName` is never null.
 - **`groupId`:** 404 `group` when outside the caller's scope or unknown; a closed group in reach answers
   empty.
 - **Query shape:** the care conditions have their own subqueries over the entry's people and members, so the
@@ -142,7 +157,10 @@ Part 1, built December 4, 2026. What was built follows the spec; where it chose 
   Omar (`missedMeetings`, open) and Julio (`missedMeetings`, checked on by a call). The local dev database
   was **not** reseeded; the seeder was tried on a scratch database (`members_scratch_insights`, created,
   migrated and seeded for this, `--reset` run there only).
-- **Tests:** `tests/test_insights_rules.py` (pure rules, no database). The routes were tried with
+- **Tests:** `tests/test_insights_rules.py` (pure rules, no database) and `tests/test_insights_db.py` (on the
+  `CARE_TEST_DATABASE_URL` harness: an elders-only entry is no touch for the leader but is for the elder, a
+  shared entry is for both, *Checked on* by a done call for the leader and not by an elders-only one, a
+  co-leader set back to member is not `new`, leaving and returning is). The routes were tried with
   `TestClient` and overridden claims against the local database (read only) and the scratch database, as
   admin/elder (unlinked and linked), a leader of a member group, a co-leader, a leader of a guest group, a
   leader leading nothing, an unlinked leader, a role without small group access (403) and out-of-reach and

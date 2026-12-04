@@ -16,6 +16,7 @@ from membership_management.data.insights.results import (
     AttendanceMarkRow,
     CareEvidenceRow,
     CheckedOn,
+    ClosedPeriodRow,
     GroupPersonRow,
     GroupRef,
     LastAttendedRow,
@@ -33,6 +34,7 @@ from membership_management.data.insights.rules import (
     missed_run,
     reason_sort_key,
     reasons_for,
+    unbroken_start,
 )
 from membership_management.data.query_helpers import all_as
 from membership_management.data.small_groups.access_rules import SmallGroupScope
@@ -108,6 +110,25 @@ def _marks_by_person(
             )
         )
     return marks
+
+
+def _stay_starts(session: Session, rows: Sequence[GroupPersonRow]) -> dict[tuple[int, PersonKey], date]:
+    """When each person's unbroken time in each group began: a role change (one period closed and the next
+    opened the same day) is not a new join. One query for everyone."""
+    people = {person_key(row.member_id, row.guest_id) for row in rows}
+    ended: dict[tuple[int, PersonKey], list[tuple[date, date]]] = defaultdict(list)
+    query = queries.closed_periods_query(
+        {row.group_id for row in rows}, _ids(people, "member"), _ids(people, "guest")
+    )
+    for period in all_as(session, query, ClosedPeriodRow):
+        ended[(period.group_id, person_key(period.member_id, period.guest_id))].append(
+            (period.joined_at, period.left_at)
+        )
+    return {
+        (row.group_id, key): unbroken_start(row.joined_at, ended[(row.group_id, key)])
+        for row in rows
+        if (key := person_key(row.member_id, row.guest_id))
+    }
 
 
 def _last_attended(
@@ -205,6 +226,7 @@ def people_to_check_on(
         return PeopleToCheckOn(today=today, items=[], open_count=0, checked_count=0)
     people = {person_key(row.member_id, row.guest_id) for row in rows}
     marks = _marks_by_person(session, {row.group_id for row in rows}, today)
+    stays = _stay_starts(session, rows)
 
     # Only people on a missed streak need to say when they last came.
     streaking = {
@@ -229,7 +251,7 @@ def people_to_check_on(
         touch = touches.get(key)
         reasons = reasons_for(
             group_id=row.group_id,
-            joined_at=row.joined_at,
+            joined_at=stays[(row.group_id, key)],
             marks=marks.get((row.group_id, key), ()),
             last_touch_on=touch.date if touch else None,
             last_attended_on=last_attended.get((row.group_id, key)),

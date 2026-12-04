@@ -21,6 +21,14 @@ class GroupPersonRow(NamedTuple):
     joined_at: date
 
 
+class ClosedPeriodRow(NamedTuple):
+    group_id: int
+    member_id: int | None
+    guest_id: int | None
+    joined_at: date
+    left_at: date
+
+
 class AttendanceMarkRow(NamedTuple):
     """One attendance row of one of a group's latest held, submitted reports; `rank` 1 is the newest."""
 
