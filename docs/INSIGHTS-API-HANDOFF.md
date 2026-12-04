@@ -11,8 +11,8 @@ What this adds:
   slipping away: missed meetings, no church, new and not yet noted, quiet. Read-only, computed on
   read, no migration.
 - **Part 2, leader activity** (rules 22-32): `GET /insights/leader-activity` and
-  `GET /insights/my-activity`. **Not started, later branch** (same branch name `feature/insights`
-  in the spec, but it ships after Part 1 is merged and staff-app has built on it).
+  `GET /insights/my-activity`. Built on a second `feature/insights` branch after Part 1 was merged
+  (PR #87) and staff-app had built on it (stages 5-7).
 
 Branch **`feature/insights`**, one reviewable commit per stage.
 
@@ -46,6 +46,8 @@ routes stay plain `def`, and every route names its permission.
 | 5. Leader activity: per-group reports, conversations, people reached | ✅ | `2de7684` |
 | 6. Per-leader numbers, `GET /insights/leader-activity` | ✅ | `b55158b` |
 | 7. `GET /insights/my-activity` | ✅ | `095d2f3` |
+| Review fixes (Part 2): reuse `case_lists._overdue`, test that `groupId` narrows `leaders`, plans counted by `occurred_on` noted | ✅ | `2860a84` |
+| PR #88 bot review: `conversationComments` counts only threads in the viewer's observation audience (rule 2), docs nits | ✅ | the commit "Address the PR #88 review" |
 
 ## Part 1
 

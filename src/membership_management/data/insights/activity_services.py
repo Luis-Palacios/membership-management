@@ -162,6 +162,7 @@ def _leader_numbers(
     leader_rows: Sequence[LeaderRow],
     *,
     viewer: CareLogViewer,
+    observation_groups: frozenset[int] | None,
     first: date,
     last: date,
     today: date,
@@ -184,12 +185,21 @@ def _leader_numbers(
         r.member_id: r.total
         for r in all_as(session, queries.care_log_took_part_query(viewer, ids, first, last), CountRow)
     }
-    comments = {
-        r.member_id: r.total
-        for r in all_as(
-            session, queries.conversation_comments_query(ids, first, last, church_timezone), CountRow
-        )
-    }
+    # Only threads in the viewer's observation audience count (rule 2), as for the per-group numbers.
+    comments = (
+        {}
+        if observation_groups is not None and not observation_groups
+        else {
+            r.member_id: r.total
+            for r in all_as(
+                session,
+                queries.conversation_comments_query(
+                    ids, first, last, church_timezone, readable_group_ids=observation_groups
+                ),
+                CountRow,
+            )
+        }
+    )
     cares = {
         r.member_id: r for r in all_as(session, queries.cares_owned_query(viewer, ids, today), CaresOwnedRow)
     }
@@ -280,6 +290,7 @@ def leader_activity(
         session,
         leader_rows,
         viewer=viewer,
+        observation_groups=observation_groups,
         first=first,
         last=last,
         today=today,

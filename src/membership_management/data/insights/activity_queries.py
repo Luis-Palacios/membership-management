@@ -177,20 +177,32 @@ def care_log_took_part_query(
 
 
 def conversation_comments_query(
-    member_ids: Collection[int], first: date, last: date, church_timezone: str
+    member_ids: Collection[int],
+    first: date,
+    last: date,
+    church_timezone: str,
+    readable_group_ids: Collection[int] | None = None,
 ) -> Select:
-    """Rule 28: per member, the leaders-side comments (not deleted) they wrote in the period."""
+    """Rule 28: per member, the leaders-side comments (not deleted) they wrote in the period.
+
+    `readable_group_ids` is the viewer's observation audience (rule 2): only threads on those groups' reports
+    count. None means every group."""
     day = cast(func.timezone(church_timezone, ReportConversationComment.created_at), Date)
-    return (
-        select(ReportConversationComment.author_member_id.label("member_id"), func.count().label("total"))
-        .where(
-            ReportConversationComment.author_member_id.in_(member_ids),
-            ReportConversationComment.side == "leaders",
-            ReportConversationComment.deleted_at.is_(None),
-            day.between(first, last),
-        )
-        .group_by(ReportConversationComment.author_member_id)
+    query = select(
+        ReportConversationComment.author_member_id.label("member_id"), func.count().label("total")
+    ).where(
+        ReportConversationComment.author_member_id.in_(member_ids),
+        ReportConversationComment.side == "leaders",
+        ReportConversationComment.deleted_at.is_(None),
+        day.between(first, last),
     )
+    if readable_group_ids is not None:
+        query = (
+            query.join(ReportConversation, ReportConversation.id == ReportConversationComment.conversation_id)
+            .join(SmallGroupReport, SmallGroupReport.id == ReportConversation.report_id)
+            .where(SmallGroupReport.small_group_id.in_(readable_group_ids))
+        )
+    return query.group_by(ReportConversationComment.author_member_id)
 
 
 def cares_owned_query(viewer: CareLogViewer, member_ids: Collection[int], today: date) -> Select:

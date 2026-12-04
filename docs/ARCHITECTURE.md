@@ -381,7 +381,8 @@ observation audience) plus the small group scope.
 
 ### Part 2: leader activity
 
-`GET /insights/leader-activity` (`data/insights/activity_*.py`: `activity_queries.py`, pure `activity_rules.py`,
+`GET /insights/leader-activity` and `GET /insights/my-activity` (the caller's own groups and themselves;
+`data/insights/activity_*.py`: `activity_queries.py`, pure `activity_rules.py`,
 `activity_services.py`). Read-only, computed on read, ending yesterday over the last 4, 8, 12 or 26 weeks.
 
 - **Per group** (every open group, by name): reports over the period reuse reports rule 10's meeting window

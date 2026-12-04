@@ -416,6 +416,24 @@ class ActivityDbTest(ActivityFixtures):
         self.comment(thread, self.elder, "elders", at(date(2026, 12, 2)))  # not a leader's comment
         self.assertEqual(2, self.leader_row().conversation_comments)
 
+    def test_conversation_comments_count_only_threads_the_viewer_may_read(self) -> None:
+        # A viewer with every group in scope but only one in its observation audience (rule 2).
+        other = self.group("Other", [], leader=self.member("Other Leader"))
+        mine = self.thread(self.report(date(2026, 12, 1)), self.attendee(0))
+        theirs = self.thread(self.report(date(2026, 12, 1), group_id=other.id), self.member("Someone Else"))
+        self.comment(mine, self.leader, "leaders", at(date(2026, 12, 2)))
+        self.comment(theirs, self.leader, "leaders", at(date(2026, 12, 2)))
+        self.assertEqual(2, self.leader_row().conversation_comments)
+        result = leader_activity(
+            self.db,
+            viewer=self.elder_view(),
+            scope=SmallGroupScope(full=True, group_ids=frozenset(), member_id=self.elder.id),
+            observation_groups=frozenset({self.grp.id}),
+            today=TODAY,
+            church_timezone=TZ,
+        )
+        self.assertEqual(1, self.leader_row(result).conversation_comments)
+
     # --- rule 29: cares ---------------------------------------------------------------------------------
 
     def test_cares_owned_and_overdue(self) -> None:
