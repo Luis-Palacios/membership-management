@@ -266,9 +266,11 @@ def people_to_check_on(
         item.reasons.extend(reasons)
         item.groups.append(GroupRef(row.group_id, row.group_name))
 
-    # The same person in two groups: one item, the reasons in rule 9's order (stable across groups).
+    # The same person in two groups: one item, the reasons in rule 9's order (stable across groups) and the
+    # groups by name without accents.
     for item in items.values():
         item.reasons.sort(key=reason_sort_key)
+        item.groups.sort(key=lambda g: (name_sort_key(g.name), g.id))
 
     _mark_checked_on(session, list(items.values()), viewer, marks, observation_groups)
 

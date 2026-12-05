@@ -49,6 +49,7 @@ routes stay plain `def`, and every route names its permission.
 | Review fixes (Part 2): reuse `case_lists._overdue`, test that `groupId` narrows `leaders`, plans counted by `occurred_on` noted | ✅ | `2860a84` |
 | PR #88 bot review: `conversationComments` counts only threads in the viewer's observation audience (rule 2), docs nits | ✅ | the commit "Address the PR #88 review" |
 | Fix after the merge (branch `fix/insights-name-order`, found in staff-app's browser check): groups, leaders and people sort by name without accents (`data/text_order.py`), not by code point | ✅ | `4dedd5d` |
+| PR #89 bot review: a group's `leaders` and a person's `groups` sorted the same way | ✅ | the commit "Address the PR #89 review" |
 
 ## Part 1
 

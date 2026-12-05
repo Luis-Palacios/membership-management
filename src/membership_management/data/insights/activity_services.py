@@ -255,7 +255,11 @@ def leader_activity(
     ids = [g.id for g in groups]
 
     leaders_by_group: dict[int, list[GroupLeader]] = defaultdict(list)
-    leader_rows = all_as(session, queries.leaders_query(ids, only_member_id), LeaderRow)
+    # By name without accents, as the groups and the leaders list, not the database collation's order.
+    leader_rows = sorted(
+        all_as(session, queries.leaders_query(ids, only_member_id), LeaderRow),
+        key=lambda r: (name_sort_key(r.name), r.member_id, r.group_id),
+    )
     for row in leader_rows:
         leaders_by_group[row.group_id].append(GroupLeader(row.member_id, row.name, row.role))
 
