@@ -54,7 +54,10 @@ router = APIRouter(
 
 @router.get("", name="get_me", description="Signed-in user, their member (if linked) and groups led")
 def get_me(claims: CurrentClaimsDep, member: CurrentMemberDep, db: MembersSessionDep) -> MeSchema:
-    features = MeFeaturesSchema(guest_groups=api_settings.guest_groups_enabled)
+    features = MeFeaturesSchema(
+        guest_groups=api_settings.guest_groups_enabled,
+        care_log_sharing=notification_settings.care_log_share_notifications_enabled,
+    )
     if member is None:
         return MeSchema(user_id=claims.sub, role=claims.role, member=None, leads=[], features=features)
     return MeSchema(

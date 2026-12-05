@@ -12,7 +12,7 @@ Branch **`feature/care-sharing`**. Each stage: `uv run ruff check .`, `uv run ty
 | Stage | Status | Commit |
 | --- | --- | --- |
 | Handoff written | ✅ | `0574e28` |
-| 1. Migration & models (`care_log_entry_shares`, `care_log_entry_share_recipients`, `report_care_drafts.share_with_elders`) | ⏳ | |
+| 1. Migration & models (`care_log_entry_shares`, `care_log_entry_share_recipients`, `report_care_drafts.share_with_elders`) | ✅ | `0fab56c` |
 | 2. Flag `CARE_LOG_SHARE_NOTIFICATIONS_ENABLED`, token check, `.env.example`, `GET /me` `features.careLogSharing` | ⏳ | |
 | 3. Sharing service, routes (`/share`, `/seen`, `shareWithElders` on create/complete/report drafts), `CareLogEntrySchema` (`share`, `canShare`) | ⏳ | |
 | 4. Outbox event `care_log_entry.shared`, consumer, and worker integration | ⏳ | |

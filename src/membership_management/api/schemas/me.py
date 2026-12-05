@@ -15,6 +15,7 @@ class MeLeadSchema(CamelModel):
 
 class MeFeaturesSchema(CamelModel):
     guest_groups: bool
+    care_log_sharing: bool
 
 
 class MeSchema(CamelModel):

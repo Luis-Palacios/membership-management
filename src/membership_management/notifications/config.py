@@ -26,6 +26,10 @@ class NotificationSettings(BaseSettings):
     # Weekly reminder to leaders whose group hasn't submitted this week's report. Off: the worker
     # never triggers it, and staff-app hides the switch.
     report_reminder_emails_enabled: bool = False
+    # Care sharing with the elders (care-sharing spec, Part 1, rule 29). Gates sharing as a whole:
+    # off hides the share action/checkboxes, answers 404 `sharing_disabled` on share routes, and hides
+    # the My profile switch. Needs INTERNAL_API_TOKEN (calls auth-server for elders and deliveries).
+    care_log_share_notifications_enabled: bool = False
     # The in-app list (notifications spec, rule 3). A kind writes entries only when its own switch above
     # AND this one are on. Off: no entries, and staff-app hides the bell. It needs no INTERNAL_API_TOKEN
     # Entries ride on the kinds' events; on its own it keeps the worker running only for the 90-day purge
@@ -65,6 +69,8 @@ class NotificationSettings(BaseSettings):
             raise ValueError("REPORT_SUBMITTED_EMAILS_ENABLED needs INTERNAL_API_TOKEN")
         if self.report_reminder_emails_enabled:
             raise ValueError("REPORT_REMINDER_EMAILS_ENABLED needs INTERNAL_API_TOKEN")
+        if self.care_log_share_notifications_enabled:
+            raise ValueError("CARE_LOG_SHARE_NOTIFICATIONS_ENABLED needs INTERNAL_API_TOKEN")
         if self.push_notifications_enabled:
             raise ValueError("PUSH_NOTIFICATIONS_ENABLED needs INTERNAL_API_TOKEN")
         return self
@@ -81,6 +87,7 @@ class NotificationSettings(BaseSettings):
             self.conversation_emails_enabled
             or self.report_submitted_emails_enabled
             or self.report_reminder_emails_enabled
+            or self.care_log_share_notifications_enabled
         )
 
     @property
