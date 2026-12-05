@@ -16,6 +16,7 @@ from typing import Any, cast
 from sqlalchemy import Table, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from membership_management.data.care import share_notifications as care_sharing
 from membership_management.data.claiming import (
     Claimed,
     claim,
@@ -29,7 +30,11 @@ from membership_management.data.small_groups import conversation_notifications a
 from membership_management.data.small_groups import report_reminder_notifications as reminders
 from membership_management.data.small_groups import report_submitted_notifications as submitted
 from membership_management.data.small_groups.access_rules import Perms
-from membership_management.notifications.auth_server import AuthServerUnavailable, permissions_for
+from membership_management.notifications.auth_server import (
+    AuthServerUnavailable,
+    permissions_for,
+    users_with_permissions,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +67,11 @@ _KNOWN = {
         schema_version=1,
         candidates=reminders.candidate_user_ids,
         process=reminders.process_report_reminder,
+    ),
+    care_sharing.CARE_LOG_SHARED: _Consumer(
+        schema_version=1,
+        candidates=lambda _session, _payload, _watchers: frozenset(),
+        process=lambda _session, _event, _perms, _watchers: 0,
     ),
 }
 
@@ -120,6 +130,7 @@ def process_due_events(
     # its own row and skipped: it must not leave the rest of the batch stuck in `processing` until the
     # lease runs out, burning their attempts toward the poison cap with it.
     candidates: dict[int, frozenset[str]] = {}
+    event_types: dict[int, str] = {}
     unknown: list[Claimed] = []
     broken: list[tuple[Claimed, str]] = []
     with sessions() as session:
@@ -127,6 +138,7 @@ def process_due_events(
         events = {e.id: e for e in session.scalars(select(OutboxEvent).where(EVENTS.c.id.in_(ids)))}
         for row in result.claimed:
             event = events[row.id]
+            event_types[row.id] = event.event_type
             consumer = _consumer(event)
             if consumer is None:
                 unknown.append(row)
@@ -157,8 +169,13 @@ def process_due_events(
     known = [row for row in result.claimed if row.id in candidates]
 
     # One lookup for the whole batch, outside any transaction.
+    needs_elders = any(event_types.get(row.id) == care_sharing.CARE_LOG_SHARED for row in known)
+    elders: list[str] = []
     try:
-        perms = permissions_for(set().union(*candidates.values()))
+        needed_perms = set().union(*candidates.values())
+        perms = permissions_for(needed_perms) if needed_perms else {}
+        if needs_elders:
+            elders = users_with_permissions(care_sharing.ELDER_PERMISSION)
     except AuthServerUnavailable as exc:
         with sessions() as session:
             for row in known:
@@ -174,7 +191,7 @@ def process_due_events(
             break
         # Exactly this event's candidates: nobody else's permissions can reach its rules.
         event_perms = {u: perms[u] for u in candidates[row.id] if u in perms}
-        _process_one(sessions, row, event_perms, possible_watchers, stats)
+        _process_one(sessions, row, event_perms, possible_watchers, elders, stats)
     return stats
 
 
@@ -183,6 +200,7 @@ def _process_one(
     row: Claimed,
     perms: dict[str, Perms],
     possible_watchers: Collection[str],
+    elders: Collection[str],
     stats: EventStats,
 ) -> None:
     with sessions() as session:
@@ -196,10 +214,13 @@ def _process_one(
                 logger.warning("outbox event %s: lease lost before processing", row.id)
                 return
             event = session.get_one(OutboxEvent, row.id)
-            consumer = _consumer(event)
-            if consumer is None:  # checked before the lookup; the row's type can't change since
-                raise ValueError("unknown event type")
-            stats.deliveries += consumer.process(session, event, perms, possible_watchers)
+            if event.event_type == care_sharing.CARE_LOG_SHARED and event.schema_version == 1:
+                stats.deliveries += care_sharing.process_care_log_shared(session, event, elders)
+            else:
+                consumer = _consumer(event)
+                if consumer is None:  # checked before the lookup; the row's type can't change since
+                    raise ValueError("unknown event type")
+                stats.deliveries += consumer.process(session, event, perms, possible_watchers)
             session.commit()
             stats.processed += 1
         except Exception as exc:
