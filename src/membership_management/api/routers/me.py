@@ -7,7 +7,13 @@ from membership_management.api.coded_errors import CodedHTTPError
 from membership_management.api.config import api_settings
 from membership_management.api.current_member import CurrentMemberDep
 from membership_management.api.dependencies import MembersSessionDep
-from membership_management.api.jwt_auth import CurrentClaimsDep, get_current_claims, require_permission
+from membership_management.api.jwt_auth import (
+    AuthClaims,
+    CurrentClaimsDep,
+    get_current_claims,
+    has_permission,
+    require_permission,
+)
 from membership_management.api.rate_limit import default_user_rate_limit, rate_limit
 from membership_management.api.routers.members import member_detail
 from membership_management.api.schemas.me import MeFeaturesSchema, MeLeadSchema, MeMemberSchema, MeSchema
@@ -24,6 +30,9 @@ from membership_management.api.schemas.notifications import (
     UnreadCountSchema,
     WatchedGroupSchema,
     WatchedGroupsSchema,
+)
+from membership_management.data.care.share_notifications import (
+    CATEGORY as CARE_LOG_SHARE_CATEGORY,
 )
 from membership_management.data.members.services import get_member_leads, update_member
 from membership_management.data.small_groups.conversation_notifications import (
@@ -96,11 +105,14 @@ _KIND_CATEGORIES = {
     "report_conversation": CONVERSATION_CATEGORY,
     "report_submitted": SUBMITTED_CATEGORY,
     "report_reminder": REMINDER_CATEGORY,
+    "care_log_share": CARE_LOG_SHARE_CATEGORY,
 }
 
 
-def _preferences(db: MembersSessionDep, user_id: str) -> NotificationPreferencesSchema:
+def _preferences(db: MembersSessionDep, claims: AuthClaims) -> NotificationPreferencesSchema:
     s = notification_settings
+    user_id = claims.sub
+    is_elder = has_permission(claims, "careLog", "all")
     return NotificationPreferencesSchema(
         email=EmailSwitchesSchema(
             **{key: is_enabled(db, user_id, category, "email") for key, category in _KIND_CATEGORIES.items()}
@@ -109,6 +121,7 @@ def _preferences(db: MembersSessionDep, user_id: str) -> NotificationPreferences
             report_conversation=s.conversation_emails_enabled,
             report_submitted=s.report_submitted_emails_enabled,
             report_reminder=s.report_reminder_emails_enabled,
+            care_log_share=s.care_log_share_notifications_enabled and is_elder,
         ),
         push=PushSwitchesSchema(
             **{key: is_enabled(db, user_id, category, "push") for key, category in _KIND_CATEGORIES.items()}
@@ -118,6 +131,7 @@ def _preferences(db: MembersSessionDep, user_id: str) -> NotificationPreferences
             report_conversation=s.push_enabled_for(s.conversation_emails_enabled),
             report_submitted=s.push_enabled_for(s.report_submitted_emails_enabled),
             report_reminder=s.push_enabled_for(s.report_reminder_emails_enabled),
+            care_log_share=s.push_enabled_for(s.care_log_share_notifications_enabled) and is_elder,
         ),
     )
 
@@ -131,7 +145,7 @@ def _preferences(db: MembersSessionDep, user_id: str) -> NotificationPreferences
 def get_my_notification_preferences(
     claims: CurrentClaimsDep, db: MembersSessionDep
 ) -> NotificationPreferencesSchema:
-    return _preferences(db, claims.sub)
+    return _preferences(db, claims)
 
 
 @router.put(
@@ -154,7 +168,7 @@ def put_my_notification_preferences(
         for key, enabled in switches.model_dump(exclude_unset=True).items():
             set_enabled(db, claims.sub, _KIND_CATEGORIES[key], channel, enabled=enabled)
     db.commit()
-    return _preferences(db, claims.sub)
+    return _preferences(db, claims)
 
 
 def _ensure_in_app_enabled() -> None:

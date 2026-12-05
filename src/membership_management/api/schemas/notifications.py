@@ -17,6 +17,8 @@ class EmailSwitchesSchema(CamelModel):
     # "Weekly report reminders": the weekly nudge to a leader whose group hasn't submitted (category
     # report_reminder). Independent of Watching (report-reminder-emails rule 14).
     report_reminder: bool
+    # "Care shared with the elders": a care log entry shared with the elders (category care_log_share).
+    care_log_share: bool
 
 
 class PushSwitchesSchema(EmailSwitchesSchema):
@@ -47,8 +49,11 @@ class EmailSwitchesUpdateSchema(CamelModel):
     report_conversation: bool | SkipJsonSchema[None] = None
     report_submitted: bool | SkipJsonSchema[None] = None
     report_reminder: bool | SkipJsonSchema[None] = None
+    care_log_share: bool | SkipJsonSchema[None] = None
 
-    @field_validator("report_conversation", "report_submitted", "report_reminder", mode="after")
+    @field_validator(
+        "report_conversation", "report_submitted", "report_reminder", "care_log_share", mode="after"
+    )
     @classmethod
     def not_null(cls, value: bool | None) -> bool:
         # Defaults aren't validated, so this only sees a value that was sent.
