@@ -17,7 +17,8 @@ Branch **`feature/care-sharing`**. Each stage: `uv run ruff check .`, `uv run ty
 | 3. Sharing service, routes (`/share`, `/seen`, `shareWithElders` on create/complete/report drafts), `CareLogEntrySchema` (`share`, `canShare`) | ✅ | `f6f30f8` |
 | 4. Outbox event `care_log_entry.shared`, consumer, and worker integration | ✅ | `16fd6c3` |
 | 5. Notification preferences (`careLogShare` in `email`, `available`, `push`, `availablePush`) | ✅ | `501dceb` |
-| 6. Automated tests & final verification | ✅ | *(this commit)* |
+| 6. Automated tests & final verification | ✅ | `58c6b49` |
+| 7. PR #90 review fixes | ✅ | *(this commit)* |
 
 ## Plan per stage
 

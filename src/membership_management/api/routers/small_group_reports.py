@@ -84,6 +84,7 @@ from membership_management.api.schemas.small_group_reports import (
 from membership_management.data.care.case_services import unlink_report_sources
 from membership_management.data.care.report_drafts import (
     QueuedEntryFailure,
+    SharingDisabledAtSubmitError,
     create_queued_entries,
     queue_writers,
 )
@@ -961,6 +962,8 @@ def post_submit_small_group_report(
             caller_is_scoped=not scope.full,
             before_submit=create_queued,
         )
+    except SharingDisabledAtSubmitError as exc:
+        raise CodedHTTPError(422, "Care log sharing is turned off.", "sharing_disabled") from exc
     except QueuedEntryFailure as exc:
         person_ref = {"memberId" if exc.person[0] == "member" else "guestId": exc.person[1]}
         raise CodedHTTPError(

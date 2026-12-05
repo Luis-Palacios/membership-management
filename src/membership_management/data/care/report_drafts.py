@@ -67,6 +67,10 @@ class TooManyQueuedError(Exception):
     """The writer already has `MAX_QUEUED_PER_WRITER` queued entries on this report (422 `too_many`)."""
 
 
+class SharingDisabledAtSubmitError(Exception):
+    """A queued entry asks to share with the elders while sharing is turned off (422 `sharing_disabled`)."""
+
+
 class QueuedEntryFailure(Exception):  # noqa: N818  (reads as the 422 it becomes)
     """One queued entry that can't become an entry at submit: nothing is submitted (422 `care_draft`).
 
@@ -304,6 +308,10 @@ def create_queued_entries(
             .with_for_update()
         )
     )
+    if not notification_settings.care_log_share_notifications_enabled and any(
+        d.share_with_elders for d in drafts
+    ):
+        raise SharingDisabledAtSubmitError
     created_pairs: list[tuple[ReportCareDraft, CareLogEntry]] = []
     failures: list[QueuedEntryFailure] = []
     for draft in drafts:

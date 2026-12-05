@@ -13,6 +13,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from membership_management.data.care.models import (
+    CareCaseOwner,
+    CareCasePerson,
     CareLogEntry,
     CareLogEntryShare,
     CareLogEntryShareRecipient,
@@ -29,6 +31,7 @@ CARE_LOG_SHARED = "care_log_entry.shared"
 CATEGORY = "care_log_share"
 TEMPLATE = "care-log.shared"
 ELDER_PERMISSION = ("careLog:all",)
+CARE_ALL_PERMISSION = ("care:all",)
 SHARE_DEADLINE = timedelta(hours=24)
 _NAME_LIMIT = 200
 
@@ -60,13 +63,17 @@ def _active_done_entry(session: Session, entry_id: int) -> CareLogEntry | None:
 
 
 def process_care_log_shared(
-    session: Session, event: OutboxEvent, elder_user_ids: Collection[str]
+    session: Session,
+    event: OutboxEvent,
+    elder_user_ids: Collection[str],
+    care_all_user_ids: Collection[str] = (),
 ) -> int:
     """Consumer for `care_log_entry.shared` inside the event's fenced transaction.
 
-    If the entry is gone, deleted or no longer done, marks processed with no deliveries and leaves the
-    share with no recipients. Otherwise resolves the snapshot of recipients (users with `careLog:all`
-    linked to a member, minus the sharer and anyone the entry is about), writes
+    If the entry is gone, deleted or no longer done, marks `recipients_resolved_at` and returns 0
+    deliveries. Otherwise resolves the snapshot of recipients (users with `careLog:all` linked to a
+    member, minus the sharer and anyone the entry is about; for entries inside a care, also minus the
+    care's people and restricted to elders who hold `care:all` or own the care), writes
     `care_log_entry_share_recipients`, sets `recipients_resolved_at`, and hands in-app/email/push
     requests to `notifications/`.
     """
@@ -75,20 +82,42 @@ def process_care_log_shared(
         return 0
     entry = _active_done_entry(session, share.care_log_entry_id)
     if entry is None:
+        share.recipients_resolved_at = func.now()
         return 0
 
     candidate_users = set(elder_user_ids) - {share.shared_by_user_id}
     about_member_ids = {p.member_id for p in entry.people if p.member_id is not None}
+    care_owner_member_ids: set[int] = set()
+    care_all_users = set(care_all_user_ids)
+    if entry.care_case_id is not None:
+        about_member_ids.update(
+            m
+            for m in session.scalars(
+                select(CareCasePerson.member_id).where(CareCasePerson.care_case_id == entry.care_case_id)
+            )
+            if m is not None
+        )
+        care_owner_member_ids = set(
+            session.scalars(
+                select(CareCaseOwner.member_id).where(CareCaseOwner.care_case_id == entry.care_case_id)
+            )
+        )
+
     recipients: list[tuple[str, int]] = []
     if candidate_users:
         rows = session.execute(
             select(Member.user_id, Member.id).where(Member.user_id.in_(candidate_users))
         ).all()
-        recipients = [
-            (user_id, member_id)
-            for user_id, member_id in rows
-            if user_id is not None and member_id not in about_member_ids
-        ]
+        for user_id, member_id in rows:
+            if user_id is None or member_id in about_member_ids:
+                continue
+            if (
+                entry.care_case_id is not None
+                and user_id not in care_all_users
+                and member_id not in care_owner_member_ids
+            ):
+                continue
+            recipients.append((user_id, member_id))
 
     if recipients:
         rows_to_insert = [

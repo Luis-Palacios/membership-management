@@ -45,6 +45,7 @@ from membership_management.data.care.services import (
     shares_for_entries,
     source_refs,
 )
+from membership_management.data.care.share_notifications import SHARE_DEADLINE
 from membership_management.data.small_groups.models import ReportStatus
 from membership_management.data.small_groups.results import PersonKey, person_key
 from membership_management.notifications.config import notification_settings
@@ -153,7 +154,9 @@ def share_schema(share: CareLogEntryShare, *, caller_user_id: str) -> CareLogSha
     return CareLogShareSchema(
         shared_by=CareLogAuthorSchema(member_id=share.shared_by_member_id, name=share.shared_by.name),
         shared_at=share.created_at,
-        recipients_pending=share.recipients_resolved_at is None,
+        recipients_pending=(
+            share.recipients_resolved_at is None and share.created_at + SHARE_DEADLINE > datetime.now(UTC)
+        ),
         recipients=recipients,
     )
 

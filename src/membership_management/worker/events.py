@@ -1,10 +1,10 @@
 """Processing due outbox events (spec, *Processing and sending*, *Candidate snapshot*).
 
-Per batch: claim (own transaction) → read each event's candidates (read-only) → one permissions
-lookup for all of them, no DB transaction open → each event in its own transaction, whose first
-statement is the fence. A failed lookup is transient for every claimed event: nothing is processed on
-partial data. An exception while processing rolls the event's transaction back (throttle rows and the
-fence included) and is recorded in a second short, fenced transaction.
+Per batch: claim (own transaction) → read event headers (read-only) → fetch watchers if needed (no
+DB transaction) → read each event's candidates (read-only) → permissions & elder lookups (no DB
+transaction, each isolated to the events that need it) → each event in its own transaction, whose
+first statement is the fence. An exception while processing rolls the event's transaction back
+(throttle rows and the fence included) and is recorded in a second short, fenced transaction.
 """
 
 import logging
@@ -42,36 +42,59 @@ EVENTS = cast("Table", OutboxEvent.__table__)
 
 
 @dataclass(frozen=True)
+class _EventContext:
+    """Lookups fetched outside any DB transaction for the batch."""
+
+    perms: Mapping[str, Perms]
+    possible_watchers: Collection[str]
+    elder_user_ids: Collection[str]
+    care_all_user_ids: Collection[str]
+
+
+@dataclass(frozen=True)
 class _Consumer:
     """A domain consumer: the payload version it reads, its candidate snapshot (read-only, before the
     permissions lookup) and its processing step (inside the event's fenced transaction)."""
 
     schema_version: int
+    needs_watchers: bool
     candidates: Callable[[Session, Mapping[str, Any], Collection[str]], frozenset[str]]
-    process: Callable[[Session, OutboxEvent, Mapping[str, Perms], Collection[str]], int]
+    process: Callable[[Session, OutboxEvent, _EventContext], int]
 
 
 # The event types this worker understands: each one's consumer, picked by `event_type`.
 _KNOWN = {
     conversations.COMMENT_ADDED: _Consumer(
         schema_version=1,
+        needs_watchers=True,
         candidates=conversations.candidate_user_ids,
-        process=conversations.process_comment_added,
+        process=lambda s, e, ctx: conversations.process_comment_added(
+            s, e, ctx.perms, ctx.possible_watchers
+        ),
     ),
     submitted.REPORT_SUBMITTED: _Consumer(
         schema_version=1,
+        needs_watchers=True,
         candidates=submitted.candidate_user_ids,
-        process=submitted.process_report_submitted,
+        process=lambda s, e, ctx: submitted.process_report_submitted(
+            s, e, ctx.perms, ctx.possible_watchers
+        ),
     ),
     reminders.REMINDER_DUE: _Consumer(
         schema_version=1,
+        needs_watchers=True,
         candidates=reminders.candidate_user_ids,
-        process=reminders.process_report_reminder,
+        process=lambda s, e, ctx: reminders.process_report_reminder(
+            s, e, ctx.perms, ctx.possible_watchers
+        ),
     ),
     care_sharing.CARE_LOG_SHARED: _Consumer(
         schema_version=1,
-        candidates=lambda _session, _payload, _watchers: frozenset(),
-        process=lambda _session, _event, _perms, _watchers: 0,
+        needs_watchers=False,
+        candidates=lambda _s, _p, _w: frozenset(),
+        process=lambda s, e, ctx: care_sharing.process_care_log_shared(
+            s, e, ctx.elder_user_ids, ctx.care_all_user_ids
+        ),
     ),
 }
 
@@ -97,9 +120,20 @@ class EventStats:
         return any(vars(self).values())
 
 
+def _record_transient_for(
+    sessions: sessionmaker[Session], rows: Collection[Claimed], reason: str, stats: EventStats
+) -> None:
+    if not rows:
+        return
+    with sessions() as session:
+        for row in rows:
+            stats.transient += record_transient(session, EVENTS, row, reason)
+        session.commit()
+
+
 def process_due_events(
     sessions: sessionmaker[Session],
-    possible_watchers: Collection[str],
+    possible_watchers: Collection[str] | None = None,
     *,
     event_id: int | None = None,
     stop: threading.Event | None = None,
@@ -126,13 +160,9 @@ def process_due_events(
     if not result.claimed:
         return stats
 
-    # The candidate snapshot, read-only. One bad event (a malformed payload, a DB error) is recorded on
-    # its own row and skipped: it must not leave the rest of the batch stuck in `processing` until the
-    # lease runs out, burning their attempts toward the poison cap with it.
-    candidates: dict[int, frozenset[str]] = {}
-    event_types: dict[int, str] = {}
     unknown: list[Claimed] = []
-    broken: list[tuple[Claimed, str]] = []
+    consumers: dict[int, _Consumer] = {}
+    event_types: dict[int, str] = {}
     with sessions() as session:
         ids = [r.id for r in result.claimed]
         events = {e.id: e for e in session.scalars(select(OutboxEvent).where(EVENTS.c.id.in_(ids)))}
@@ -142,9 +172,45 @@ def process_due_events(
             consumer = _consumer(event)
             if consumer is None:
                 unknown.append(row)
-                continue
+            else:
+                consumers[row.id] = consumer
+
+    if unknown:
+        with sessions() as session:
+            for row in unknown:
+                logger.error("outbox event %s: unknown type or schema version", row.id)
+                ok = fenced_update(session, EVENTS, row, status="dead", last_error="unknown event type")
+                stats.dead += ok
+            session.commit()
+
+    eligible = [row for row in result.claimed if row.id in consumers]
+    if not eligible:
+        return stats
+
+    # Fetch watchers only if the fast path (or a caller) didn't pass them AND an event needs them.
+    watcher_rows = [row for row in eligible if consumers[row.id].needs_watchers]
+    if possible_watchers is None and watcher_rows:
+        try:
+            possible_watchers = users_with_permissions(conversations.WATCHER_PERMISSIONS)
+        except AuthServerUnavailable as exc:
+            _record_transient_for(sessions, watcher_rows, f"watchers: {exc.args[0]}", stats)
+            watcher_ids = {r.id for r in watcher_rows}
+            eligible = [row for row in eligible if row.id not in watcher_ids]
+            if not eligible:
+                return stats
+    watchers_resolved: Collection[str] = possible_watchers or ()
+
+    # The candidate snapshot, read-only. One bad event (a malformed payload, a DB error) is recorded on
+    # its own row and skipped: it must not leave the rest of the batch stuck in `processing`.
+    candidates: dict[int, frozenset[str]] = {}
+    broken: list[tuple[Claimed, str]] = []
+    with sessions() as session:
+        ids = [r.id for r in eligible]
+        events = {e.id: e for e in session.scalars(select(OutboxEvent).where(EVENTS.c.id.in_(ids)))}
+        for row in eligible:
+            event = events[row.id]
             try:
-                candidates[row.id] = consumer.candidates(session, event.payload, possible_watchers)
+                candidates[row.id] = consumers[row.id].candidates(session, event.payload, watchers_resolved)
             except Exception as exc:
                 session.rollback()  # a DB error aborts the transaction; the next event needs a fresh one
                 logger.exception("outbox event %s: reading its candidates raised", row.id)
@@ -159,29 +225,33 @@ def process_due_events(
                     stats.lost += 1
             session.commit()
 
-    if unknown:
-        with sessions() as session:
-            for row in unknown:
-                logger.error("outbox event %s: unknown type or schema version", row.id)
-                ok = fenced_update(session, EVENTS, row, status="dead", last_error="unknown event type")
-                stats.dead += ok
-            session.commit()
-    known = [row for row in result.claimed if row.id in candidates]
-
-    # One lookup for the whole batch, outside any transaction.
-    needs_elders = any(event_types.get(row.id) == care_sharing.CARE_LOG_SHARED for row in known)
-    elders: list[str] = []
-    try:
-        needed_perms = set().union(*candidates.values())
-        perms = permissions_for(needed_perms) if needed_perms else {}
-        if needs_elders:
-            elders = users_with_permissions(care_sharing.ELDER_PERMISSION)
-    except AuthServerUnavailable as exc:
-        with sessions() as session:
-            for row in known:
-                stats.transient += record_transient(session, EVENTS, row, f"permissions: {exc.args[0]}")
-            session.commit()
+    known = [row for row in eligible if row.id in candidates]
+    if not known:
         return stats
+
+    # Permissions lookup (for events with candidates) and elders lookup (for care share events), each in
+    # its own try/except outside any DB transaction so one failing lookup doesn't delay the other kind.
+    perms: dict[str, Perms] = {}
+    perm_rows = [row for row in known if candidates[row.id]]
+    if perm_rows:
+        try:
+            perms = permissions_for(set().union(*(candidates[row.id] for row in perm_rows)))
+        except AuthServerUnavailable as exc:
+            _record_transient_for(sessions, perm_rows, f"permissions: {exc.args[0]}", stats)
+            perm_ids = {r.id for r in perm_rows}
+            known = [row for row in known if row.id not in perm_ids]
+
+    elders: list[str] = []
+    care_all: list[str] = []
+    share_rows = [row for row in known if event_types[row.id] == care_sharing.CARE_LOG_SHARED]
+    if share_rows:
+        try:
+            elders = users_with_permissions(care_sharing.ELDER_PERMISSION)
+            care_all = users_with_permissions(care_sharing.CARE_ALL_PERMISSION)
+        except AuthServerUnavailable as exc:
+            _record_transient_for(sessions, share_rows, f"elders: {exc.args[0]}", stats)
+            share_ids = {r.id for r in share_rows}
+            known = [row for row in known if row.id not in share_ids]
 
     for index, row in enumerate(known):
         if stop is not None and stop.is_set():
@@ -191,16 +261,20 @@ def process_due_events(
             break
         # Exactly this event's candidates: nobody else's permissions can reach its rules.
         event_perms = {u: perms[u] for u in candidates[row.id] if u in perms}
-        _process_one(sessions, row, event_perms, possible_watchers, elders, stats)
+        ctx = _EventContext(
+            perms=event_perms,
+            possible_watchers=watchers_resolved,
+            elder_user_ids=elders,
+            care_all_user_ids=care_all,
+        )
+        _process_one(sessions, row, ctx, stats)
     return stats
 
 
 def _process_one(
     sessions: sessionmaker[Session],
     row: Claimed,
-    perms: dict[str, Perms],
-    possible_watchers: Collection[str],
-    elders: Collection[str],
+    ctx: _EventContext,
     stats: EventStats,
 ) -> None:
     with sessions() as session:
@@ -214,13 +288,10 @@ def _process_one(
                 logger.warning("outbox event %s: lease lost before processing", row.id)
                 return
             event = session.get_one(OutboxEvent, row.id)
-            if event.event_type == care_sharing.CARE_LOG_SHARED and event.schema_version == 1:
-                stats.deliveries += care_sharing.process_care_log_shared(session, event, elders)
-            else:
-                consumer = _consumer(event)
-                if consumer is None:  # checked before the lookup; the row's type can't change since
-                    raise ValueError("unknown event type")
-                stats.deliveries += consumer.process(session, event, perms, possible_watchers)
+            consumer = _consumer(event)
+            if consumer is None:  # checked before the lookup; the row's type can't change since
+                raise ValueError("unknown event type")
+            stats.deliveries += consumer.process(session, event, ctx)
             session.commit()
             stats.processed += 1
         except Exception as exc:

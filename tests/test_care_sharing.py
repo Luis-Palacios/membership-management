@@ -114,6 +114,17 @@ class TestCareSharingConfigAndSchema(unittest.TestCase):
         for_other = share_schema(share, caller_user_id="u-other")
         self.assertIsNone(for_other.recipients)
 
+        # Past 24h deadline: recipientsPending is False even when recipients_resolved_at is None
+        expired = CareLogEntryShare(
+            shared_by_user_id="user-sharer",
+            shared_by_member_id=1,
+            shared_by=Member(id=1, name="Alice"),
+            created_at=datetime.now(UTC) - timedelta(hours=25),
+            recipients_resolved_at=None,
+            recipients=[],
+        )
+        self.assertFalse(share_schema(expired, caller_user_id="user-sharer").recipients_pending)
+
 
 class _ShareDbBase(CareDbTestCase):
     def setUp(self) -> None:
@@ -391,6 +402,14 @@ class TestCareSharingRoutes(_ShareDbBase):
             self.assertEqual(201, r_ok.status_code)
             self.assertTrue(r_ok.json()["shareWithElders"])
 
+            # Submit report with flag turned off -> 422 sharing_disabled
+            with patch.object(notification_settings, "care_log_share_notifications_enabled", False):
+                r_off = self.client.post(
+                    f"/small-group-reports/{report.id}/submit",
+                    json={"version": report.version},
+                )
+                self.assertEqual((422, "sharing_disabled"), (r_off.status_code, r_off.json()["code"]))
+
             # Submit report -> creates entry + share + outbox event
             r_sub = self.client.post(
                 f"/small-group-reports/{report.id}/submit",
@@ -450,3 +469,63 @@ class TestCareSharingRoutes(_ShareDbBase):
 
             delivs = self.db.scalars(select(NotificationDelivery)).all()
             self.assertEqual({"email", "push"}, {d.channel for d in delivs})
+
+    def test_consumer_in_care_filters_and_deleted_entry_resolves_timestamp(self) -> None:
+        grace = self.member("Grace ElderOwner", "user-grace")
+        self.member("Helen ElderNoCare", "user-helen")
+        care = self.care(self.alice, [self.frank], owners=[grace], title="Care for Carol")
+        in_care_entry = self.entry(self.alice, [self.carol])
+        in_care_entry.care_case_id = care.id
+        in_care_entry.visibility = None
+        self.db.flush()
+
+        with (
+            patch.object(notification_settings, "care_log_share_notifications_enabled", True),
+            patch.object(notification_settings, "in_app_notifications_enabled", False),
+            patch.object(notification_settings, "push_notifications_enabled", False),
+            patch("membership_management.api.routers.care_log.run_fast_path"),
+        ):
+            self.as_(self.alice, {"careLog": ["view", "create", "all"], "care": ["all"]})
+            self.assertEqual(201, self.client.post(f"/care-log/{in_care_entry.id}/share").status_code)
+            event = self.db.scalar(select(OutboxEvent).where(OutboxEvent.event_type == CARE_LOG_SHARED))
+            if event is None:
+                self.fail("expected outbox event")
+
+            # Elders:
+            # - frank: in CareCasePerson -> dropped
+            # - helen: not care:all and not CareCaseOwner -> dropped
+            # - grace: CareCaseOwner -> kept
+            # - erin: in care:all -> kept
+            deliveries = process_care_log_shared(
+                self.db,
+                event,
+                ["user-frank", "user-helen", "user-grace", "user-erin"],
+                care_all_user_ids=["user-erin"],
+            )
+            self.assertEqual(2, deliveries)
+            recipients = {r.user_id for r in self.db.scalars(select(CareLogEntryShareRecipient)).all()}
+            self.assertEqual({"user-erin", "user-grace"}, recipients)
+
+        # Deleted entry before consumer runs -> sets recipients_resolved_at and 0 deliveries
+        self.as_(self.alice)
+        with (
+            patch.object(notification_settings, "care_log_share_notifications_enabled", True),
+            patch("membership_management.api.routers.care_log.run_fast_path"),
+        ):
+            e2 = self.entry(self.alice, [self.carol])
+            self.assertEqual(201, self.client.post(f"/care-log/{e2.id}/share").status_code)
+            e2.deleted_at = datetime.now(UTC)
+            self.db.flush()
+            ev2 = self.db.scalar(
+                select(OutboxEvent)
+                .where(OutboxEvent.event_type == CARE_LOG_SHARED, OutboxEvent.aggregate_id == e2.id)
+            )
+            if ev2 is None:
+                self.fail("expected outbox event")
+            self.assertEqual(0, process_care_log_shared(self.db, ev2, ["user-erin"]))
+            share2 = self.db.scalar(
+                select(CareLogEntryShare).where(CareLogEntryShare.care_log_entry_id == e2.id)
+            )
+            if share2 is None:
+                self.fail("expected share")
+            self.assertIsNotNone(share2.recipients_resolved_at)
