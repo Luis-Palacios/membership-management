@@ -47,6 +47,7 @@ from membership_management.data.small_groups.results import (
     person_key,
 )
 from membership_management.data.small_groups.services import church_sunday, recent_meetings
+from membership_management.data.text_order import name_sort_key
 
 __all__ = ["DEFAULT_WEEKS", "PERIOD_WEEKS", "GroupNotReachableError", "leader_activity"]
 
@@ -74,9 +75,11 @@ def _groups_in_reach(
         only_ids = frozenset({group_id})
     if only_ids is not None and not only_ids:
         return []
-    groups = [
-        g for g in all_as(session, report_groups_query(only_ids), ReportGroupRow) if g.closed_at is None
-    ]
+    # By name without accents (rule 30), not the database collation's order.
+    groups = sorted(
+        (g for g in all_as(session, report_groups_query(only_ids), ReportGroupRow) if g.closed_at is None),
+        key=lambda g: (name_sort_key(g.name), g.id),
+    )
     if group_id is not None and not groups:
         raise GroupNotReachableError
     return groups
@@ -204,7 +207,7 @@ def _leader_numbers(
         r.member_id: r for r in all_as(session, queries.cares_owned_query(viewer, ids, today), CaresOwnedRow)
     }
     leaders: list[LeaderActivity] = []
-    for member_id in sorted(ids, key=lambda i: (names[i].casefold(), i)):
+    for member_id in sorted(ids, key=lambda i: (name_sort_key(names[i]), i)):
         log = care_log.get(member_id)
         owned = cares.get(member_id)
         leaders.append(

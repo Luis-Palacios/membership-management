@@ -41,6 +41,7 @@ from membership_management.data.small_groups.access_rules import SmallGroupScope
 from membership_management.data.small_groups.models import SmallGroup
 from membership_management.data.small_groups.results import PersonKey, person_key
 from membership_management.data.small_groups.services import MISSED_STREAK_REPORT_WINDOW, church_sunday
+from membership_management.data.text_order import name_sort_key
 
 # When two kinds of touch share the newest date, the one shown (the most deliberate first).
 _TOUCH_PRIORITY: tuple[TouchKind, ...] = ("careLog", "observation", "tag", "conversation", "care")
@@ -195,8 +196,8 @@ def _checked_on(
     return max(found, key=lambda c: (c.date, c.via == "careLog"))
 
 
-def _item_sort_key(item: PersonItem) -> tuple[tuple[int, int], str, tuple[str, int]]:
-    return reason_sort_key(item.reasons[0]), item.name.casefold(), item.person
+def _item_sort_key(item: PersonItem) -> tuple[tuple[int, int], tuple[str, str], tuple[str, int]]:
+    return reason_sort_key(item.reasons[0]), name_sort_key(item.name), item.person
 
 
 def people_to_check_on(

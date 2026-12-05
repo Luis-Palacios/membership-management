@@ -1,4 +1,3 @@
-import unicodedata
 from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import date, datetime, timedelta
 from typing import Literal, NamedTuple
@@ -126,6 +125,7 @@ from membership_management.data.small_groups.results import (
     WeekStatus,
     person_key,
 )
+from membership_management.data.text_order import fold
 from membership_management.notifications.config import notification_settings
 
 # Report tags rule 3.
@@ -939,12 +939,6 @@ def delete_report(
     session.commit()
 
 
-def _fold(text: str) -> str:
-    """Lowercase and drop accents, so "jovenes" finds "Jóvenes"."""
-    decomposed = unicodedata.normalize("NFD", text.casefold())
-    return "".join(c for c in decomposed if not unicodedata.combining(c))
-
-
 def _leadership_by_group(session: Session, group_ids: frozenset[int]) -> dict[int, list[LeadershipPeriod]]:
     leadership: dict[int, list[LeadershipPeriod]] = {}
     for period in all_as(session, leadership_periods_query(group_ids), LeadershipPeriod):
@@ -1086,17 +1080,17 @@ def list_reports(
         if (g.id, church_sunday(day)) not in seen_weeks
     ]
     if q is not None and q.strip():
-        needle = _fold(q.strip())
+        needle = fold(q.strip())
         filed = [
             r
             for r in filed
-            if needle in _fold(r.small_group_name)
-            or needle in _fold(r.submitted_by_name)
-            or needle in _fold(r.not_held_reason or "")
+            if needle in fold(r.small_group_name)
+            or needle in fold(r.submitted_by_name)
+            or needle in fold(r.not_held_reason or "")
         ]
-        not_filed = [m for m in not_filed if needle in _fold(m.small_group_name)]
+        not_filed = [m for m in not_filed if needle in fold(m.small_group_name)]
         drafts = [
-            d for d in drafts if needle in _fold(d.small_group_name) or needle in _fold(d.started_by_name)
+            d for d in drafts if needle in fold(d.small_group_name) or needle in fold(d.started_by_name)
         ]
     held = [r for r in filed if r.held]
     not_held = [r for r in filed if not r.held]
