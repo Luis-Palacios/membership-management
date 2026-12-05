@@ -58,6 +58,7 @@ class CareLogCreateSchema(CamelModel):
     # manager, move the care's next check-in with it.
     care_case_id: int | None = None
     next_check_in_on: date | None = None
+    share_with_elders: bool = False
 
 
 class CareLogUpdateSchema(CamelModel):
@@ -81,6 +82,7 @@ class CareLogUpdateSchema(CamelModel):
 class CareLogCompleteSchema(CamelModel):
     text: str | None = None
     occurred_on: date | None = None
+    share_with_elders: bool = False
 
 
 class CareLogCancelSchema(CamelModel):
@@ -152,6 +154,24 @@ class CareLogCareSchema(CamelModel):
     status: CareStatus
 
 
+class CareLogShareRecipientSchema(CamelModel):
+    """One elder/admin who received the share (care-sharing spec, rules 9-12)."""
+
+    member_id: int
+    name: str
+    seen_at: datetime | None
+
+
+class CareLogShareSchema(CamelModel):
+    """Who shared an entry with the elders and who has seen it (care-sharing spec, rule 12).
+    `recipients` is null for anyone except the sharer and the recipients."""
+
+    shared_by: CareLogAuthorSchema
+    shared_at: datetime
+    recipients_pending: bool
+    recipients: list[CareLogShareRecipientSchema] | None
+
+
 class CareLogEntrySchema(CamelModel):
     id: int
     kind: CareLogKind
@@ -184,6 +204,11 @@ class CareLogEntrySchema(CamelModel):
     created_at: datetime
     # Null outside a care, and inside one the caller can't open (a participant sees the entry alone).
     care_case: CareLogCareSchema | None = None
+    # Care sharing (care-sharing spec, Part 1): null until shared.
+    share: CareLogShareSchema | None = None
+    # True when sharing is enabled, the entry is done, not yet shared, and caller is author or participant
+    # with `careLog: create` and a linked member.
+    can_share: bool = False
 
 
 class CareLogCreatedSchema(CareLogEntrySchema):
@@ -242,6 +267,7 @@ class ReportCareDraftFieldsSchema(CamelModel):
     visibility: CareLogVisibility = CareLogVisibility.LEADERS
     # Only here to be refused (422 `care_case`): a queued entry never goes inside a care.
     care_case_id: int | None = None
+    share_with_elders: bool = False
 
 
 class ReportCareDraftCreateSchema(ReportCareDraftFieldsSchema):
@@ -267,6 +293,7 @@ class ReportCareDraftSchema(CamelModel):
     visibility: CareLogVisibility
     people: list[CareLogPersonSchema]
     participants: list[CareLogParticipantSchema]
+    share_with_elders: bool
     created_at: datetime
     updated_at: datetime
 

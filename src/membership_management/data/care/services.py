@@ -23,6 +23,8 @@ from membership_management.data.care.models import (
     CareLogEntryParticipant,
     CareLogEntryPerson,
     CareLogEntryRevision,
+    CareLogEntryShare,
+    CareLogEntryShareRecipient,
     CareLogKind,
     CareLogSourceKind,
     CareLogStatus,
@@ -49,6 +51,7 @@ from membership_management.data.care.results import (
     SourceInput,
     SourceRef,
 )
+from membership_management.data.care.share_notifications import care_log_shared_event
 from membership_management.data.guests.lookup_services import get_led_open_guest_group_ids
 from membership_management.data.members.models import Member
 from membership_management.data.query_helpers import all_as
@@ -71,6 +74,7 @@ from membership_management.data.small_groups.services import (
     get_led_small_group_ids,
     phone_last4,
 )
+from membership_management.notifications.entries import mark_subjects_read
 
 # Care spec rules 2, 3 and 4.
 MAX_PEOPLE = 10
@@ -127,6 +131,14 @@ class NoteExistsError(Exception):
 
 class NoteNotFoundError(Exception):
     """The note doesn't exist on this entry, or was deleted: 404."""
+
+
+class AlreadySharedError(Exception):
+    """The entry has already been shared with the elders (409 `already_shared`)."""
+
+
+class NotOnEntryError(Exception):
+    """Only the entry's author or a participant may share it (403 `not_on_entry`)."""
 
 
 class CareLogChanges(TypedDict, total=False):
@@ -605,18 +617,25 @@ def create_entry(
     author_member_id: int,
     source: SourceInput | None,
     today: date,
-) -> CareLogEntry:
+    share: bool = False,
+) -> tuple[CareLogEntry, int | None]:
     """Rules 1 to 7 and 12: validates, checks the people are in the caller's scope and writes the entry
-    with its people and participants."""
+    with its people and participants. When `share` is true, shares it in the same transaction."""
     fields = validate_fields(fields, today=today, previous=None)
+    if share and fields.status != CareLogStatus.DONE:
+        raise CareLogInvalidError("not_done", "Only a done entry can be shared.")
     check_people(session, viewer, fields.people)
     check_participants(session, fields.participants)
     entry = build_entry(
         fields, author_user_id=author_user_id, author_member_id=author_member_id, source=source
     )
     session.add(entry)
+    event_id: int | None = None
+    if share:
+        session.flush()
+        _, event_id = add_share(session, entry, user_id=author_user_id, member_id=author_member_id)
     session.commit()
-    return _reloaded(session, entry.id)
+    return _reloaded(session, entry.id), event_id
 
 
 def build_entry(
@@ -761,9 +780,11 @@ def complete_entry(
     occurred_on: date | None,
     today: date,
     user_id: str | None = None,
-) -> CareLogEntry:
+    share_by: tuple[str, int] | None = None,
+) -> tuple[CareLogEntry, int | None]:
     """Rule 6: a planned entry becomes done with the outcome text (required) and the actual date
-    (default: the planned one), never in the future. The purpose it had is kept as a revision."""
+    (default: the planned one), never in the future. The purpose it had is kept as a revision. When
+    `share_by` is `(user_id, member_id)`, shares the completed entry in the same transaction."""
     _lock_planned(session, entry)
     outcome = _clean(text)
     if outcome is None:
@@ -781,8 +802,11 @@ def complete_entry(
     entry.status = CareLogStatus.DONE
     entry.completed_at = now
     bump_care_activity(session, entry.care_case_id, user_id, now)
+    event_id: int | None = None
+    if share_by is not None:
+        _, event_id = add_share(session, entry, user_id=share_by[0], member_id=share_by[1])
     session.commit()
-    return _reloaded(session, entry.id)
+    return _reloaded(session, entry.id), event_id
 
 
 def cancel_entry(
@@ -984,3 +1008,86 @@ def entries_in_range(
         viewer, from_=from_, to=to, mine=mine, small_group_id=small_group_id, kinds=kinds
     )
     return load_entries(session, list(session.scalars(query)))
+
+
+# --- Sharing (care-sharing spec, Part 1) ---------------------------------------------------------
+
+
+def add_share(
+    session: Session, entry: CareLogEntry, *, user_id: str, member_id: int
+) -> tuple[CareLogEntryShare, int]:
+    """Create the share row and its `care_log_entry.shared` outbox event in the caller's transaction
+    (flushes, never commits). Caller must have already checked status == DONE and uniqueness."""
+    share = CareLogEntryShare(
+        care_log_entry_id=entry.id, shared_by_user_id=user_id, shared_by_member_id=member_id
+    )
+    session.add(share)
+    session.flush()
+    event = care_log_shared_event(share, share.created_at)
+    session.add(event)
+    session.flush()
+    return share, event.id
+
+
+def share_entry(
+    session: Session, entry: CareLogEntry, *, user_id: str, member_id: int
+) -> tuple[CareLogEntryShare, int]:
+    """Rules 1-3: lock the entry, verify the caller is its author or a participant, that it is done,
+    and that it hasn't been shared yet, then write the share + outbox event and commit."""
+    _lock_entry(session, entry)
+    if entry.author_user_id != user_id and not is_participant(entry, member_id):
+        raise NotOnEntryError
+    if entry.status != CareLogStatus.DONE:
+        raise CareLogInvalidError("not_done", "Only a done entry can be shared.")
+    if (
+        session.scalar(select(CareLogEntryShare.id).where(CareLogEntryShare.care_log_entry_id == entry.id))
+        is not None
+    ):
+        raise AlreadySharedError
+    share, event_id = add_share(session, entry, user_id=user_id, member_id=member_id)
+    session.commit()
+    return (
+        session.scalars(
+            select(CareLogEntryShare)
+            .where(CareLogEntryShare.id == share.id)
+            .options(
+                joinedload(CareLogEntryShare.shared_by),
+                selectinload(CareLogEntryShare.recipients).selectinload(CareLogEntryShareRecipient.member),
+            )
+        ).one(),
+        event_id,
+    )
+
+
+def shares_for_entries(session: Session, entry_ids: Sequence[int]) -> dict[int, CareLogEntryShare]:
+    """Load shares (with sharer and recipients) for the given entry ids in one query."""
+    if not entry_ids:
+        return {}
+    rows = session.scalars(
+        select(CareLogEntryShare)
+        .where(CareLogEntryShare.care_log_entry_id.in_(entry_ids))
+        .options(
+            joinedload(CareLogEntryShare.shared_by),
+            selectinload(CareLogEntryShare.recipients).selectinload(CareLogEntryShareRecipient.member),
+        )
+    ).all()
+    return {share.care_log_entry_id: share for share in rows}
+
+
+def mark_share_seen(session: Session, entry_id: int, user_id: str) -> None:
+    """Rule 11: set `seen_at` once if the caller is a recipient with none yet, and mark any in-app
+    notification for `care_log_share:{entry_id}` read. No-op when not a recipient."""
+    share_id_subq = (
+        select(CareLogEntryShare.id).where(CareLogEntryShare.care_log_entry_id == entry_id).scalar_subquery()
+    )
+    session.execute(
+        update(CareLogEntryShareRecipient)
+        .where(
+            CareLogEntryShareRecipient.share_id == share_id_subq,
+            CareLogEntryShareRecipient.user_id == user_id,
+            CareLogEntryShareRecipient.seen_at.is_(None),
+        )
+        .values(seen_at=func.now())
+    )
+    mark_subjects_read(session, user_id, [f"care_log_share:{entry_id}"])
+    session.commit()

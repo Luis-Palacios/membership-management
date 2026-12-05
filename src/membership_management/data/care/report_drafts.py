@@ -27,6 +27,7 @@ from membership_management.data.care.results import CareLogFields, SourceInput
 from membership_management.data.care.services import (
     CareLogInvalidError,
     PersonNotFoundError,
+    add_share,
     build_entry,
     check_participants,
     check_people,
@@ -41,6 +42,7 @@ from membership_management.data.small_groups.services import (
     can_see_draft,
     get_led_small_group_ids,
 )
+from membership_management.notifications.config import notification_settings
 
 # Rule 66: how many entries one writer may queue on one report.
 MAX_QUEUED_PER_WRITER = 20
@@ -205,6 +207,7 @@ def queue_draft(
     draft_id: int | None,
     viewer: CareLogViewer,
     today: date,
+    share_with_elders: bool = False,
 ) -> ReportCareDraft:
     """Create (`draft_id` None, with its `row`) or replace the writer's queued entry `draft_id`, validated
     as `POST /care-log` validates and committed. The entry is loaded under the report's lock, so one deleted
@@ -217,6 +220,8 @@ def queue_draft(
         if draft is None:
             raise DraftGoneError
     fields = validate_fields(fields, today=today, previous=None)
+    if share_with_elders and fields.status != CareLogStatus.DONE:
+        raise CareLogInvalidError("not_done", "Only a done entry can be shared.")
     check_people(session, viewer, fields.people)
     check_participants(session, fields.participants)
     if draft is None:
@@ -235,6 +240,7 @@ def queue_draft(
         session.add(draft)
     draft.payload = payload_of(fields)
     draft.author_perms = perms
+    draft.share_with_elders = share_with_elders
     draft.updated_at = datetime.now().astimezone()
     session.commit()
     return draft
@@ -279,6 +285,7 @@ def create_queued_entries(
     *,
     today: date,
     drop_unreachable: bool = False,
+    share_event_ids: list[int] | None = None,
 ) -> list[CareLogEntry]:
     """Rule 68, inside the submit's transaction (no commit here): lock the report's queue, build every
     entry as its writer (their viewer, today's scopes), and only when all are valid add them and delete the
@@ -287,7 +294,8 @@ def create_queued_entries(
     one that dropping won't resolve (not `droppable`) is raised first. With `drop_unreachable` the
     droppable ones are deleted instead and the rest is created; a non-droppable failure still raises.
     `viewers` has every writer in the queue (the caller builds it after the report's lock, which queue
-    writes also take)."""
+    writes also take). Queued entries with `share_with_elders` are shared as their writer in the same
+    transaction while sharing is enabled."""
     drafts: Sequence[ReportCareDraft] = list(
         session.scalars(
             select(ReportCareDraft)
@@ -296,11 +304,11 @@ def create_queued_entries(
             .with_for_update()
         )
     )
-    entries: list[CareLogEntry] = []
+    created_pairs: list[tuple[ReportCareDraft, CareLogEntry]] = []
     failures: list[QueuedEntryFailure] = []
     for draft in drafts:
         try:
-            entries.append(_entry_of(session, report, draft, viewers, today))
+            created_pairs.append((draft, _entry_of(session, report, draft, viewers, today)))
         except QueuedEntryFailure as failure:
             failures.append(failure)
     # A failure that dropping won't resolve is reported first, so the dialog never offers to drop
@@ -310,7 +318,17 @@ def create_queued_entries(
         raise blocking[0]
     if failures and not drop_unreachable:
         raise failures[0]
+    entries = [entry for _, entry in created_pairs]
     session.add_all(entries)
+    session.flush()
+    if notification_settings.care_log_share_notifications_enabled:
+        for draft, entry in created_pairs:
+            if draft.share_with_elders and entry.status == CareLogStatus.DONE:
+                _, event_id = add_share(
+                    session, entry, user_id=draft.author_user_id, member_id=draft.author_member_id
+                )
+                if share_event_ids is not None:
+                    share_event_ids.append(event_id)
     for draft in drafts:
         session.delete(draft)  # the created ones become entries; the dropped ones are gone for good
     session.flush()

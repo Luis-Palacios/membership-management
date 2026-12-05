@@ -2,12 +2,14 @@ import logging
 from datetime import date
 from typing import TYPE_CHECKING, Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, status
 
 from membership_management.api.care_access import CareContext, CareContextDep
 from membership_management.api.care_log import (
+    ensure_sharing_enabled,
     entry_schemas,
     meeting_mode_from_api,
+    share_schema,
     source_input,
     source_visible,
 )
@@ -28,6 +30,7 @@ from membership_management.api.schemas.care_log import (
     CareLogCreateSchema,
     CareLogEntrySchema,
     CareLogNoteBodySchema,
+    CareLogShareSchema,
     CareLogUpdateSchema,
     CarePersonRefSchema,
     CarePersonSearchRowSchema,
@@ -51,12 +54,14 @@ from membership_management.data.care.results import CareLogFields
 from membership_management.data.care.services import (
     MAX_PARTICIPANTS,
     MAX_PEOPLE,
+    AlreadySharedError,
     CareLogChanges,
     CareLogInvalidError,
     EntryGoneError,
     NoteExistsError,
     NoteNotAllowedError,
     NoteNotFoundError,
+    NotOnEntryError,
     NotPlannedError,
     PersonNotFoundError,
     SourceNotFoundError,
@@ -73,17 +78,20 @@ from membership_management.data.care.services import (
     entry_visible,
     get_entry,
     is_participant,
+    mark_share_seen,
     participant_users,
     participants_gaining,
     participants_gaining_in_care,
     resolve_source,
     search_people,
+    share_entry,
     update_entry,
 )
 from membership_management.data.members.models import Member
 from membership_management.data.small_groups.models import SmallGroup
 from membership_management.data.small_groups.results import PersonKey
 from membership_management.notifications.auth_server import AuthServerUnavailable, permissions_for
+from membership_management.worker.fast_path import run_fast_path
 
 # Everyone with a `careLog` permission gets in; the permission of each route and `care_log_visible_condition`
 # (rule 8) decide what they see. Outside what they see, every route answers 404.
@@ -140,6 +148,12 @@ def _http_error(exc: Exception) -> HTTPException:
         return CodedHTTPError(409, "You already wrote a note on this entry.", "note_exists")
     if isinstance(exc, NoteNotFoundError):
         return HTTPException(status_code=404, detail="Note not found.")
+    if isinstance(exc, AlreadySharedError):
+        return CodedHTTPError(409, "This entry has already been shared with the elders.", "already_shared")
+    if isinstance(exc, NotOnEntryError):
+        return CodedHTTPError(
+            403, "Only the author or someone who took part can share this entry.", "not_on_entry"
+        )
     raise exc
 
 
@@ -208,10 +222,17 @@ def get_people_search(
     dependencies=[_can_create],
 )
 def post_entry(
-    body: CareLogCreateSchema, db: MembersSessionDep, ctx: CareContextDep, member: CurrentMemberDep
+    body: CareLogCreateSchema,
+    db: MembersSessionDep,
+    ctx: CareContextDep,
+    member: CurrentMemberDep,
+    background_tasks: BackgroundTasks,
 ) -> CareLogCreatedSchema:
     author = _linked_member(member)
+    if body.share_with_elders:
+        ensure_sharing_enabled()
     in_care = body.care_case_id is not None
+    share_event_id: int | None = None
     try:
         source = source_input(body.source) if body.source is not None else None
         if source is not None:
@@ -252,7 +273,10 @@ def post_entry(
                 source=source,
                 next_check_in_on=body.next_check_in_on,
                 today=church_today(),
+                share=body.share_with_elders,
             )
+            if written.share_event_id is not None:
+                background_tasks.add_task(run_fast_path, written.share_event_id)
             entry = get_entry(db, written.entry_id)
             if entry is None:  # pragma: no cover - just committed
                 raise HTTPException(status_code=404, detail=_NOT_FOUND)
@@ -264,7 +288,7 @@ def post_entry(
                     "check_in_moved": written.check_in_moved,
                 }
             )
-        entry = create_entry(
+        entry, share_event_id = create_entry(
             db,
             ctx.viewer,
             fields,
@@ -272,6 +296,7 @@ def post_entry(
             author_member_id=author.id,
             source=source,
             today=church_today(),
+            share=body.share_with_elders,
         )
     except (
         CareLogInvalidError,
@@ -282,6 +307,8 @@ def post_entry(
         CareNotFoundError,
     ) as exc:
         raise _http_error(exc) from exc
+    if share_event_id is not None:
+        background_tasks.add_task(run_fast_path, share_event_id)
     return CareLogCreatedSchema.model_validate(_schema(db, ctx, entry), from_attributes=True)
 
 
@@ -500,21 +527,34 @@ def delete_entry_route(entry_id: int, db: MembersSessionDep, ctx: CareContextDep
     dependencies=[_can_create],
 )
 def post_complete(
-    entry_id: int, body: CareLogCompleteSchema, db: MembersSessionDep, ctx: CareContextDep
+    entry_id: int,
+    body: CareLogCompleteSchema,
+    db: MembersSessionDep,
+    ctx: CareContextDep,
+    background_tasks: BackgroundTasks,
 ) -> CareLogEntrySchema:
     entry = _entry_or_404(db, entry_id, ctx)
     _author_or_participant(entry, ctx)
+    share_by: tuple[str, int] | None = None
+    if body.share_with_elders:
+        ensure_sharing_enabled()
+        if ctx.member is None:
+            raise CodedHTTPError(409, "Link your account to a member to share care.", "link_member")
+        share_by = (ctx.claims.sub, ctx.member.id)
     try:
-        entry = complete_entry(
+        entry, share_event_id = complete_entry(
             db,
             entry,
             text=body.text,
             occurred_on=body.occurred_on,
             today=church_today(),
             user_id=ctx.claims.sub,
+            share_by=share_by,
         )
     except (CareLogInvalidError, NotPlannedError, EntryGoneError) as exc:
         raise _http_error(exc) from exc
+    if share_event_id is not None:
+        background_tasks.add_task(run_fast_path, share_event_id)
     return _schema(db, ctx, entry)
 
 
@@ -593,4 +633,43 @@ def delete_note_route(entry_id: int, note_id: int, db: MembersSessionDep, ctx: C
         delete_note(db, entry_id, note_id, user_id=ctx.claims.sub)
     except (NoteNotAllowedError, NoteNotFoundError, EntryGoneError) as exc:
         raise _http_error(exc) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/{entry_id}/share",
+    name="share_care_log_entry",
+    description="Share a done care log entry with the elders (once per entry, author or participant)",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[_can_create],
+)
+def post_share(
+    entry_id: int,
+    db: MembersSessionDep,
+    ctx: CareContextDep,
+    member: CurrentMemberDep,
+    background_tasks: BackgroundTasks,
+) -> CareLogShareSchema:
+    ensure_sharing_enabled()
+    entry = _entry_or_404(db, entry_id, ctx)
+    if member is None:
+        raise CodedHTTPError(409, "Link your account to a member to share care.", "link_member")
+    try:
+        share, event_id = share_entry(db, entry, user_id=ctx.claims.sub, member_id=member.id)
+    except (CareLogInvalidError, AlreadySharedError, NotOnEntryError, EntryGoneError) as exc:
+        raise _http_error(exc) from exc
+    background_tasks.add_task(run_fast_path, event_id)
+    return share_schema(share, caller_user_id=ctx.claims.sub)
+
+
+@router.post(
+    "/{entry_id}/seen",
+    name="mark_care_log_share_seen",
+    description="Mark a shared care log entry as seen by the caller (no-op 204 if not a recipient)",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[_can_view],
+)
+def post_seen(entry_id: int, db: MembersSessionDep, ctx: CareContextDep) -> Response:
+    entry = _entry_or_404(db, entry_id, ctx)
+    mark_share_seen(db, entry.id, ctx.claims.sub)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

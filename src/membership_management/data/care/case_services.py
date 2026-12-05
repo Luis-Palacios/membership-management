@@ -24,6 +24,7 @@ from membership_management.data.care.models import (
     CareEventKind,
     CareLogEntry,
     CareLogSourceKind,
+    CareLogStatus,
     CareStatus,
     CareVisibility,
 )
@@ -35,6 +36,7 @@ from membership_management.data.care.queries import (
 from membership_management.data.care.results import CareLogFields, SourceInput
 from membership_management.data.care.services import (
     CareLogInvalidError,
+    add_share,
     build_entry,
     care_person_keys,
     check_participants,
@@ -707,6 +709,7 @@ class EntryInCare:
     entry_id: int
     next_check_in_on: date | None
     check_in_moved: bool
+    share_event_id: int | None = None
 
 
 def create_entry_in_care(
@@ -720,6 +723,7 @@ def create_entry_in_care(
     source: SourceInput | None,
     next_check_in_on: date | None,
     today: date,
+    share: bool = False,
 ) -> EntryInCare:
     """Rules 9, 23, 28: an entry inside the care (no visibility of its own, people optional but the care's
     own). Sending `nextCheckInOn` moves the care's check-in and is a manager's (403 `owner`; 422 `check_in`
@@ -727,6 +731,8 @@ def create_entry_in_care(
     care and holds `care: update`."""
     care = _lock_care(session, care_id)
     fields = validate_fields(fields, today=today, previous=None, in_care=True)
+    if share and fields.status != CareLogStatus.DONE:
+        raise CareLogInvalidError("not_done", "Only a done entry can be shared.")
     allowed = care_person_keys(session, care_id)
     if any(person not in allowed for person in fields.people):
         raise CareLogInvalidError("people", "Add them to the care first.")
@@ -748,11 +754,19 @@ def create_entry_in_care(
     entry.care_case_id = care_id
     session.add(entry)
     session.flush()
+    share_event_id: int | None = None
+    if share:
+        _, share_event_id = add_share(session, entry, user_id=author_user_id, member_id=author_member_id)
     touch(care, user_id=author_user_id, now=_db_now(session))
     entry_id = entry.id
     check_in = care.next_check_in_on
     session.commit()
-    return EntryInCare(entry_id=entry_id, next_check_in_on=check_in, check_in_moved=moved)
+    return EntryInCare(
+        entry_id=entry_id,
+        next_check_in_on=check_in,
+        check_in_moved=moved,
+        share_event_id=share_event_id,
+    )
 
 
 def link_row(care_id: int, source: SourceInput, user_id: str) -> CareCaseLink:

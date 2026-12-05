@@ -2,13 +2,14 @@
 person timeline."""
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from membership_management.api.access import viewable_people
 from membership_management.api.care_access import CareContext
+from membership_management.api.coded_errors import CodedHTTPError
 from membership_management.api.jwt_auth import has_permission
 from membership_management.api.schemas.care_log import (
     CareLogAuthorSchema,
@@ -17,6 +18,8 @@ from membership_management.api.schemas.care_log import (
     CareLogNoteSchema,
     CareLogParticipantSchema,
     CareLogPersonSchema,
+    CareLogShareRecipientSchema,
+    CareLogShareSchema,
     CareLogSourceGroupSchema,
     CareLogSourceInputSchema,
     CareLogSourceSchema,
@@ -26,6 +29,7 @@ from membership_management.data.care.models import (
     CareCase,
     CareLogEntry,
     CareLogEntryPerson,
+    CareLogEntryShare,
     CareLogSourceKind,
     CareLogStatus,
     MeetingMode,
@@ -38,10 +42,12 @@ from membership_management.data.care.services import (
     is_participant,
     notes_for_entries,
     plan_past_due,
+    shares_for_entries,
     source_refs,
 )
 from membership_management.data.small_groups.models import ReportStatus
 from membership_management.data.small_groups.results import PersonKey, person_key
+from membership_management.notifications.config import notification_settings
 
 _MODE_TO_API: dict[MeetingMode, MeetingModeValue] = {
     MeetingMode.IN_PERSON: "inPerson",
@@ -121,6 +127,37 @@ def _person_name(person: CareLogEntryPerson) -> str:
     return owner.name if owner is not None else ""
 
 
+def ensure_sharing_enabled() -> None:
+    """Rule 8: share endpoints and `shareWithElders` answer 404 `sharing_disabled` while the flag is off."""
+    if not notification_settings.care_log_share_notifications_enabled:
+        raise CodedHTTPError(404, "Care log sharing is turned off.", "sharing_disabled")
+
+
+def share_schema(share: CareLogEntryShare, *, caller_user_id: str) -> CareLogShareSchema:
+    """Rule 12: `recipients` is null for anyone except the sharer and the recipients, and ordered seen
+    first (by `seenAt` asc) then by name."""
+    can_see_recipients = share.shared_by_user_id == caller_user_id or any(
+        r.user_id == caller_user_id for r in share.recipients
+    )
+    recipients: list[CareLogShareRecipientSchema] | None = None
+    if can_see_recipients:
+        epoch = datetime.min.replace(tzinfo=UTC)
+        sorted_recipients = sorted(
+            share.recipients,
+            key=lambda r: (r.seen_at is None, r.seen_at or epoch, r.member.name.lower()),
+        )
+        recipients = [
+            CareLogShareRecipientSchema(member_id=r.member_id, name=r.member.name, seen_at=r.seen_at)
+            for r in sorted_recipients
+        ]
+    return CareLogShareSchema(
+        shared_by=CareLogAuthorSchema(member_id=share.shared_by_member_id, name=share.shared_by.name),
+        shared_at=share.created_at,
+        recipients_pending=share.recipients_resolved_at is None,
+        recipients=recipients,
+    )
+
+
 def entry_schemas(
     db: Session, ctx: CareContext, entries: Sequence[CareLogEntry], *, now: datetime
 ) -> list[CareLogEntrySchema]:
@@ -131,7 +168,10 @@ def entry_schemas(
     refs = source_refs(db, entries)
     can_write = has_permission(ctx.claims, "careLog", "create")
     # Only done entries take notes (rule 59): *Coming up* (all plans) asks for none.
-    notes = notes_for_entries(db, [entry.id for entry in entries if entry.status == CareLogStatus.DONE])
+    done_ids = [entry.id for entry in entries if entry.status == CareLogStatus.DONE]
+    notes = notes_for_entries(db, done_ids)
+    shares = shares_for_entries(db, done_ids)
+    sharing_enabled = notification_settings.care_log_share_notifications_enabled
     member_id = ctx.member.id if ctx.member is not None else None
     # One query: the cares among these entries that the caller can open (rule 18).
     care_ids = {entry.care_case_id for entry in entries if entry.care_case_id is not None}
@@ -152,6 +192,7 @@ def entry_schemas(
         mine = entry.author_user_id == ctx.claims.sub
         ref = refs.get(entry.id)
         entry_notes = notes.get(entry.id, [])
+        share_row = shares.get(entry.id)
         schemas.append(
             CareLogEntrySchema(
                 id=entry.id,
@@ -203,6 +244,17 @@ def entry_schemas(
                 edited_at=entry.edited_at,
                 created_at=entry.created_at,
                 care_case=cares.get(entry.care_case_id) if entry.care_case_id is not None else None,
+                share=share_schema(share_row, caller_user_id=ctx.claims.sub)
+                if share_row is not None
+                else None,
+                can_share=(
+                    sharing_enabled
+                    and entry.status == CareLogStatus.DONE
+                    and share_row is None
+                    and can_write
+                    and member_id is not None
+                    and (mine or is_participant(entry, member_id))
+                ),
             )
         )
     return schemas

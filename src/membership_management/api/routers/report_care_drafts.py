@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from membership_management.api.access import draft_viewer, report_visible_to, viewable_people
 from membership_management.api.care_access import CareContext, CareContextDep
-from membership_management.api.care_log import entry_schemas, meeting_mode_from_api
+from membership_management.api.care_log import ensure_sharing_enabled, entry_schemas, meeting_mode_from_api
 from membership_management.api.church_time import church_now, church_today
 from membership_management.api.coded_errors import CodedHTTPError
 from membership_management.api.dependencies import MembersSessionDep
@@ -176,6 +176,7 @@ def draft_schemas(
                     CareLogParticipantSchema(member_id=m, name=participant_names.get(m, ""))
                     for m in f.participants
                 ],
+                share_with_elders=draft.share_with_elders,
                 created_at=draft.created_at,
                 updated_at=draft.updated_at,
             )
@@ -213,6 +214,8 @@ def post_care_draft(
     ctx: CareContextDep,
 ) -> ReportCareDraftSchema:
     author = _linked(ctx.member)
+    if body.share_with_elders:
+        ensure_sharing_enabled()
     report = _draft_report_or_404(db, report_id, ctx)
     try:
         row = _person_ref(body.row, "row", "A row is a member or a guest, not both.")
@@ -227,6 +230,7 @@ def post_care_draft(
             draft_id=None,
             viewer=ctx.viewer,
             today=church_today(),
+            share_with_elders=body.share_with_elders,
         )
     except (
         CareLogInvalidError,
@@ -253,6 +257,8 @@ def patch_care_draft(
     ctx: CareContextDep,
 ) -> ReportCareDraftSchema:
     author = _linked(ctx.member)
+    if body.share_with_elders:
+        ensure_sharing_enabled()
     report = _draft_report_or_404(db, report_id, ctx)
     try:
         draft = queue_draft(
@@ -266,6 +272,7 @@ def patch_care_draft(
             draft_id=draft_id,
             viewer=ctx.viewer,
             today=church_today(),
+            share_with_elders=body.share_with_elders,
         )
     except (
         CareLogInvalidError,
