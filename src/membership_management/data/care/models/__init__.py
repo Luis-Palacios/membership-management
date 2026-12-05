@@ -24,6 +24,10 @@ from membership_management.data.care.models.care_log_entry_note_revision import 
 from membership_management.data.care.models.care_log_entry_participant import CareLogEntryParticipant
 from membership_management.data.care.models.care_log_entry_person import CareLogEntryPerson
 from membership_management.data.care.models.care_log_entry_revision import CareLogEntryRevision
+from membership_management.data.care.models.care_log_entry_share import CareLogEntryShare
+from membership_management.data.care.models.care_log_entry_share_recipient import (
+    CareLogEntryShareRecipient,
+)
 from membership_management.data.care.models.report_care_draft import ReportCareDraft
 
 __all__ = [
@@ -42,6 +46,8 @@ __all__ = [
     "CareLogEntryParticipant",
     "CareLogEntryPerson",
     "CareLogEntryRevision",
+    "CareLogEntryShare",
+    "CareLogEntryShareRecipient",
     "CareLogKind",
     "CareLogSourceKind",
     "CareLogStatus",
