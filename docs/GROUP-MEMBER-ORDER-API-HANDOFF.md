@@ -11,7 +11,7 @@ Branch **`feature/group-member-order`**. Each stage: `uv run ruff check .`, `uv 
 
 | Stage | Status | Commit |
 | --- | --- | --- |
-| Handoff written | ⬜ | — |
+| Handoff written | ✅ | `6487313` |
 | 1. Migration & model (`small_group_roster_positions`) | ⬜ | — |
 | 2. Ordering (`_roster_order`, `roster_on_date`, `get_report`, `_detail`) & leaving-path cleanup | ⬜ | — |
 | 3. `PUT /small-groups/{small_group_id}/roster-order` route, schemas & service | ⬜ | — |

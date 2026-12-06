@@ -30,6 +30,9 @@ from membership_management.data.small_groups.models.small_group_report_item impo
 from membership_management.data.small_groups.models.small_group_report_item_person import (
     SmallGroupReportItemPerson,
 )
+from membership_management.data.small_groups.models.small_group_roster_position import (
+    SmallGroupRosterPosition,
+)
 from membership_management.data.small_groups.models.small_group_watch_opt_out import SmallGroupWatchOptOut
 
 __all__ = [
@@ -53,6 +56,7 @@ __all__ = [
     "SmallGroupReportItem",
     "SmallGroupReportItemPerson",
     "SmallGroupRole",
+    "SmallGroupRosterPosition",
     "SmallGroupWatchOptOut",
     "Weekday",
 ]
