@@ -371,7 +371,13 @@ def get_small_group_active_guests(
     ]
 
 
-def roster_on_date(session: Session, small_group_id: int, d: date) -> list[RosterPerson]:
+def roster_on_date(
+    session: Session,
+    small_group_id: int,
+    d: date,
+    *,
+    positions: Mapping[PersonKey, int] | None = None,
+) -> list[RosterPerson]:
     """Everyone whose membership covers `d` (reports rule 3), ordered by custom position then default."""
     best: dict[PersonKey, RosterPeriod] = {}
     for period in all_as(session, roster_periods_on_date_query(small_group_id, d), RosterPeriod):
@@ -383,8 +389,8 @@ def roster_on_date(session: Session, small_group_id: int, d: date) -> list[Roste
         RosterPerson(p.member_id, p.guest_id, p.name, p.role, p.joined_at, missed_streak=0)
         for p in best.values()
     ]
-    positions = get_roster_positions(session, small_group_id)
-    return sorted(people, key=lambda person: _roster_order(person, positions))
+    resolved_positions = get_roster_positions(session, small_group_id) if positions is None else positions
+    return sorted(people, key=lambda person: _roster_order(person, resolved_positions))
 
 
 def _roster_order(
@@ -501,7 +507,11 @@ def build_report_detail(
     observations_visible = observations_visible_to(
         sees_all_observations=sees_all_observations, leads_group=leads_group
     )
-    roster = {p.key: p for p in roster_on_date(session, report.small_group_id, report.meeting_date)}
+    positions = get_roster_positions(session, report.small_group_id)
+    roster = {
+        p.key: p
+        for p in roster_on_date(session, report.small_group_id, report.meeting_date, positions=positions)
+    }
     keys = [person_key(a.member_id, a.guest_id) for a in report.attendances]
     streaks = missed_streaks_by_person(session, report.small_group_id, keys, report.meeting_date)
     views = [
@@ -519,7 +529,6 @@ def build_report_detail(
         )
         for a, key in zip(report.attendances, keys, strict=True)
     ]
-    positions = get_roster_positions(session, report.small_group_id)
     views.sort(key=lambda view: _roster_order(view, positions))
     items = report_item_views(session, frozenset({report.id})).get(report.id, [])
     return ReportDetail(

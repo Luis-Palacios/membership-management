@@ -47,3 +47,4 @@ Branch **`feature/group-member-order`**. Each stage: `uv run ruff check .`, `uv 
 
 - Added `CheckConstraint("position >= 0", name="non_negative_position")` on `small_group_roster_positions` to enforce 0-based positions at the DB level.
 - Extracted `data/small_groups/roster_positions.py` so `small_groups`, `members`, and `guests` services share `get_roster_positions`, `roster_sort_key`, and delete helpers without circular imports.
+- PR #92 review note: `build_report_detail` fetches `positions` once and passes it to `roster_on_date(..., positions=positions)` to avoid a duplicate query.
