@@ -120,6 +120,14 @@ def _care_viewer(claims: AuthClaims, ctx: CareContext) -> CareLogViewer | None:
     return ctx.viewer if has_permission(claims, "careLog", "view") else None
 
 
+def _care_reaches_group(ctx: CareContext, small_group_id: int | None) -> bool:
+    """Care rule 52: care threads are filtered by a group only for a caller who reaches it (`careLog: all`,
+    or the group is in their small group scope), as the care calendar's `groupId` filter."""
+    if small_group_id is None or ctx.viewer.sees_all:
+        return True
+    return ctx.group_scope is not None and ctx.group_scope.includes(small_group_id)
+
+
 STALE_THREAD_DETAIL = "There's a new comment since you opened this."
 
 
@@ -612,6 +620,7 @@ def post_report_conversations_read_all(
         user_id=claims.sub,
         small_group_id=small_group_id,
         care_viewer=_care_viewer(claims, ctx),
+        care_reaches_group=_care_reaches_group(ctx, small_group_id),
     )
     return MarkAllReadSchema(marked=marked)
 
@@ -652,6 +661,7 @@ def get_report_conversation_inbox(
         offset=offset,
         resolved_since=resolved_since,
         care_viewer=_care_viewer(claims, ctx),
+        care_reaches_group=_care_reaches_group(ctx, small_group_id),
     )
     # Tags rule 12: whose page the caller may open, looked up once for every care row on the page.
     care_people: set[PersonKey] = {

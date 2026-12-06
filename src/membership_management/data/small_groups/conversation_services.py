@@ -517,10 +517,13 @@ def get_inbox(
     offset: int,
     resolved_since: datetime | None = None,
     care_viewer: CareLogViewer | None = None,
+    care_reaches_group: bool = True,
 ) -> InboxPage:
     """Rules 11, 12, 15, 17. `group_ids` is the caller's audience (None = every group). `care_viewer`
     (care-sharing rule 23) is the caller as the care log sees them when they hold `careLog: view`: the
     care threads of the entries they see are then listed with the report threads, in every tab and count.
+    With `small_group_id`, `care_reaches_group` says whether the caller reaches that group (care rule 52):
+    when not, no care thread is listed (the counts still count them, like the report threads').
 
     The four tab counts ignore `small_group_id` and `resolved_since` (they are the whole inbox, so the
     tabs don't jump when a filter changes); `total` is the filtered tab. `resolved_since` (rule 15,
@@ -547,7 +550,7 @@ def get_inbox(
             or 0
         )
         keys.append(inbox_keys_query(group_ids, user_id, my_side, tab, small_group_id, resolved_since))
-    if care_viewer is not None:
+    if care_viewer is not None and (small_group_id is None or care_reaches_group):
         total += (
             session.scalar(
                 care_inbox.total_query(care_viewer, user_id, my_side, tab, small_group_id, resolved_since)
@@ -654,10 +657,11 @@ def mark_all_read(
     user_id: str,
     small_group_id: int | None,
     care_viewer: CareLogViewer | None = None,
+    care_reaches_group: bool = True,
 ) -> int:
     """Rule 17, *Mark all read*: every thread in the caller's audience (and `small_group_id`) read up to
-    its `last_activity_at`, the care threads they see included. Returns how many were unread (what leaves
-    the *Unread* tab)."""
+    its `last_activity_at`, the care threads they see included (none for a group they don't reach, care
+    rule 52). Returns how many were unread (what leaves the *Unread* tab)."""
     marked = 0
     mark_entries = notification_settings.in_app_notifications_enabled
     if group_ids is None or group_ids:
@@ -665,7 +669,7 @@ def mark_all_read(
             session.scalar(mark_all_read_query(group_ids, user_id, small_group_id, mark_entries=mark_entries))
             or 0
         )
-    if care_viewer is not None:
+    if care_viewer is not None and (small_group_id is None or care_reaches_group):
         marked += (
             session.scalar(
                 care_inbox.mark_all_read_query(

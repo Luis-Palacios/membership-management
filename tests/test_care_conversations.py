@@ -433,6 +433,23 @@ class TestCareThreadsInTheInbox(_ConversationDbBase):
         # The counts ignore the filter.
         self.assertEqual(1, self.inbox(f"?smallGroupId={self.group_south.id}")["counts"]["open"])
 
+    def test_a_group_the_caller_does_not_reach_lists_no_care_threads(self) -> None:
+        # Dan leads a group Carol is also in, so he sees the entry about her; North isn't his (rule 52).
+        dan = self.member("Dan Leader", "user-dan")
+        mine = self.group("Dan's group", [self.carol], leader=dan)
+        self.as_(dan, {"careLog": ["view"], "smallGroups": ["view"]})
+        self.assertEqual(1, self.inbox(f"?tab=open&smallGroupId={mine.id}")["total"])
+        outside = self.inbox(f"?tab=open&smallGroupId={self.group_north.id}")
+        self.assertEqual((0, []), (outside["total"], outside["items"]))
+        self.assertEqual(1, outside["counts"]["open"])  # the counts ignore the filter
+        self.assertEqual(
+            {"marked": 0},
+            self.client.post(f"/report-conversations/read-all?smallGroupId={self.group_north.id}").json(),
+        )
+        self.assertEqual(
+            {"marked": 1}, self.client.post(f"/report-conversations/read-all?smallGroupId={mine.id}").json()
+        )
+
     def test_without_care_log_view_there_are_no_care_threads(self) -> None:
         self.as_(self.erin, REPORT_READER)
         body = self.inbox()
