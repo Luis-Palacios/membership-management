@@ -44,3 +44,38 @@ Branch **`feature/care-sharing`**. Each stage: `uv run ruff check .`, `uv run ty
    - `careLogShare` in `EmailSwitchesSchema` / `PushSwitchesSchema` / `EmailSwitchesUpdateSchema` / `PushSwitchesUpdateSchema` (`email`, `available`, `push`, `availablePush`). `available` / `availablePush` are true only when the flag (and push flag) is on AND the caller has `careLog: all`.
 6. **Tests & verification.**
    - Add unit/integration tests covering all rules, error codes, visibility, ordering, draft submit sharing, seen/read, preferences, and consumer logic.
+
+---
+
+# Part 2: the conversation (membership-management)
+
+Rules 16–29 and *Contracts → membership-management → Part 2* of `../docs/specs/care-sharing.md`. One thread per done care log entry, outside cares, shown in the Conversations inbox next to report threads, with comment notifications behind `CARE_LOG_CONVERSATION_NOTIFICATIONS_ENABLED`. auth-server adds templates `care-log-conversation.new` / `.reply` in parallel (contract fixed by the spec). Same branch name `feature/care-sharing` (Part 1's was merged and deleted).
+
+## Progress (Part 2 log)
+
+| Stage | Status | Commit |
+| --- | --- | --- |
+| Handoff Part 2 written | ✅ | *(this commit)* |
+| 1. Migration & models (`care_log_conversations`, comments, revisions, reads, notify state) | ☐ | |
+| 2. Flag `CARE_LOG_CONVERSATION_NOTIFICATIONS_ENABLED`, token check, `.env.example`, worker gating | ☐ | |
+| 3. Thread service, routes, schemas (`conversation`, `canComment`, share `message`, `has_conversation`) | ☐ | |
+| 4. Inbox: care threads in list, counts, read-all, badge, dashboards | ☐ | |
+| 5. Event `care_log_conversation.comment_added`, consumer, in-app read on open | ☐ | |
+| 6. Preferences (`careLogConversation`) | ☐ | |
+| 7. Seed | ☐ | |
+| 8. Tests & final verification | ☐ | |
+
+## Plan per stage
+
+1. **Migration & models.** Own tables modelled on the report ones (status and `last_*` columns, unique `care_log_entry_id`), comments, revisions, reads. Also `care_log_conversation_notify_state` for the rule 26 throttle (the spec's migration list omits it: deviation). Alembic check and downgrade/upgrade round trip.
+2. **Flag.** Config, `.env.example`, `INTERNAL_API_TOKEN` check, worker gating, as `CARE_LOG_SHARE_NOTIFICATIONS_ENABLED`.
+3. **Thread.** Service (rules 18–21), routes `GET|POST /care-log/{id}/conversation[/comments]`, `PATCH|DELETE /care-log-conversation-comments/{id}`, `POST /care-log-conversations/{id}/read|resolve|reopen`, `CareLogEntrySchema.conversation` + `canComment`, share `message`, 409 `has_conversation` when moving into a care, deleted entries hide the thread.
+4. **Inbox.** `careLogEntry` on items, nullable `group`/`report`, care threads in every tab and count for `careLog: view`, group filter via care rule 52 reach, read-all, badge and other readers of the counts.
+5. **Event and consumer.** Recipients per rule 25, throttle per rule 26, category `care_log_conversation`, subject key `care_log_conversation:{id}`, read on open.
+6. **Preferences.** `careLogConversation` in the four maps, for everyone with `careLog: view`.
+7. **Seed.** One or two care conversations if natural.
+8. **Tests and verification.**
+
+## Deviations
+
+(filled in as they happen)
