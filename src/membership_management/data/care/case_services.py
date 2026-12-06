@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from membership_management.data.care.access_rules import CareLogViewer
-from membership_management.data.care.conversation_services import has_conversation
+from membership_management.data.care.conversation_services import InsideCareError, has_conversation
 from membership_management.data.care.models import (
     CareCase,
     CareCaseEvent,
@@ -725,11 +725,15 @@ def create_entry_in_care(
     next_check_in_on: date | None,
     today: date,
     share: bool = False,
+    share_message: str | None = None,
 ) -> EntryInCare:
     """Rules 9, 23, 28: an entry inside the care (no visibility of its own, people optional but the care's
     own). Sending `nextCheckInOn` moves the care's check-in and is a manager's (403 `owner`; 422 `check_in`
     on a closed care or a past date). It is an update of the care. The route checked the caller opens the
-    care and holds `care: update`."""
+    care and holds `care: update`. An entry inside a care has no conversation: a `share_message` is
+    `InsideCareError` (care-sharing rule 22)."""
+    if share_message is not None:
+        raise InsideCareError
     care = _lock_care(session, care_id)
     fields = validate_fields(fields, today=today, previous=None, in_care=True)
     if share and fields.status != CareLogStatus.DONE:

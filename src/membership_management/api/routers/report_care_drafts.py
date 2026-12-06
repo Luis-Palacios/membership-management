@@ -109,6 +109,15 @@ def _fields(body: ReportCareDraftFieldsSchema) -> CareLogFields:
     )
 
 
+def _share_message(body: ReportCareDraftFieldsSchema) -> str | None:
+    """Care-sharing rule 22: the message sent when the report is submitted, only with `shareWithElders`
+    (else 422 `share_message`); nothing left after trimming is none."""
+    message = body.share_message or None
+    if message is not None and not body.share_with_elders:
+        raise CodedHTTPError(422, "A message goes with sharing: send `shareWithElders` too.", "share_message")
+    return message
+
+
 def _http_error(exc: Exception) -> HTTPException:
     if isinstance(exc, CareLogInvalidError):
         return CodedHTTPError(422, exc.message, exc.code)
@@ -177,6 +186,7 @@ def draft_schemas(
                     for m in f.participants
                 ],
                 share_with_elders=draft.share_with_elders,
+                share_message=draft.share_message,
                 created_at=draft.created_at,
                 updated_at=draft.updated_at,
             )
@@ -214,6 +224,7 @@ def post_care_draft(
     ctx: CareContextDep,
 ) -> ReportCareDraftSchema:
     author = _linked(ctx.member)
+    share_message = _share_message(body)
     if body.share_with_elders:
         ensure_sharing_enabled()
     report = _draft_report_or_404(db, report_id, ctx)
@@ -231,6 +242,7 @@ def post_care_draft(
             viewer=ctx.viewer,
             today=church_today(),
             share_with_elders=body.share_with_elders,
+            share_message=share_message,
         )
     except (
         CareLogInvalidError,
@@ -257,6 +269,7 @@ def patch_care_draft(
     ctx: CareContextDep,
 ) -> ReportCareDraftSchema:
     author = _linked(ctx.member)
+    share_message = _share_message(body)
     if body.share_with_elders:
         ensure_sharing_enabled()
     report = _draft_report_or_404(db, report_id, ctx)
@@ -273,6 +286,7 @@ def patch_care_draft(
             viewer=ctx.viewer,
             today=church_today(),
             share_with_elders=body.share_with_elders,
+            share_message=share_message,
         )
     except (
         CareLogInvalidError,

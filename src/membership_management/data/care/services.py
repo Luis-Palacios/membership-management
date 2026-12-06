@@ -608,9 +608,13 @@ def create_entry(
     source: SourceInput | None,
     today: date,
     share: bool = False,
-) -> tuple[CareLogEntry, int | None]:
+    share_message: str | None = None,
+    share_side: ConversationSide = "leaders",
+) -> tuple[CareLogEntry, int | None, int | None]:
     """Rules 1 to 7 and 12: validates, checks the people are in the caller's scope and writes the entry
-    with its people and participants. When `share` is true, shares it in the same transaction."""
+    with its people and participants. When `share` is true, shares it in the same transaction, with
+    `share_message` as the thread's first comment (rule 22). Returns the entry and the share's and the
+    comment's event ids (for the fast path)."""
     fields = validate_fields(fields, today=today, previous=None)
     if share and fields.status != CareLogStatus.DONE:
         raise CareLogInvalidError("not_done", "Only a done entry can be shared.")
@@ -621,11 +625,19 @@ def create_entry(
     )
     session.add(entry)
     event_id: int | None = None
+    comment_event_id: int | None = None
     if share:
         session.flush()
-        _, event_id = add_share(session, entry, user_id=author_user_id, member_id=author_member_id)
+        event_id, comment_event_id = add_share_with_message(
+            session,
+            entry,
+            user_id=author_user_id,
+            member_id=author_member_id,
+            message=share_message,
+            side=share_side,
+        )
     session.commit()
-    return _reloaded(session, entry.id), event_id
+    return _reloaded(session, entry.id), event_id, comment_event_id
 
 
 def build_entry(
@@ -771,10 +783,14 @@ def complete_entry(
     today: date,
     user_id: str | None = None,
     share_by: tuple[str, int] | None = None,
-) -> tuple[CareLogEntry, int | None]:
+    share_message: str | None = None,
+    share_side: ConversationSide = "leaders",
+) -> tuple[CareLogEntry, int | None, int | None]:
     """Rule 6: a planned entry becomes done with the outcome text (required) and the actual date
     (default: the planned one), never in the future. The purpose it had is kept as a revision. When
-    `share_by` is `(user_id, member_id)`, shares the completed entry in the same transaction."""
+    `share_by` is `(user_id, member_id)`, shares the completed entry in the same transaction, with
+    `share_message` as the thread's first comment (rule 22; `InsideCareError` for an entry in a care).
+    Returns the entry and the share's and the comment's event ids."""
     _lock_planned(session, entry)
     outcome = _clean(text)
     if outcome is None:
@@ -793,10 +809,18 @@ def complete_entry(
     entry.completed_at = now
     bump_care_activity(session, entry.care_case_id, user_id, now)
     event_id: int | None = None
+    comment_event_id: int | None = None
     if share_by is not None:
-        _, event_id = add_share(session, entry, user_id=share_by[0], member_id=share_by[1])
+        event_id, comment_event_id = add_share_with_message(
+            session,
+            entry,
+            user_id=share_by[0],
+            member_id=share_by[1],
+            message=share_message,
+            side=share_side,
+        )
     session.commit()
-    return _reloaded(session, entry.id), event_id
+    return _reloaded(session, entry.id), event_id, comment_event_id
 
 
 def cancel_entry(
@@ -1017,6 +1041,36 @@ def add_share(
     session.add(event)
     session.flush()
     return share, event.id
+
+
+def add_share_with_message(
+    session: Session,
+    entry: CareLogEntry,
+    *,
+    user_id: str,
+    member_id: int,
+    message: str | None,
+    side: ConversationSide,
+) -> tuple[int, int | None]:
+    """`add_share`, plus the message as the thread's first comment, written exactly as `POST /share` does
+    (care-sharing rule 22), in the caller's transaction (never commits). The entry must be done and
+    flushed. An entry inside a care has no thread: `InsideCareError` for a message. Returns the share's
+    event id and the comment's (None without a message or while comment notifications are off)."""
+    if message is not None and entry.care_case_id is not None:
+        raise InsideCareError
+    _, event_id = add_share(session, entry, user_id=user_id, member_id=member_id)
+    comment_event_id: int | None = None
+    if message is not None:
+        _, comment_event_id = write_comment(
+            session,
+            entry.id,
+            user_id=user_id,
+            author_member_id=member_id,
+            side=side,
+            body=message,
+            from_share=True,
+        )
+    return event_id, comment_event_id
 
 
 def share_entry(

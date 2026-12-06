@@ -18,6 +18,8 @@ from membership_management.data.small_groups.models import ConversationStatus, R
 # "12:30", not "12:30:00": the API sends and takes hours and minutes.
 ClockTime = Annotated[time, PlainSerializer(lambda value: value.strftime("%H:%M"), return_type=str)]
 MeetingModeValue = Literal["inPerson", "online"]
+# Care-sharing rule 22: the message to the elders. Trimmed; nothing left means no message.
+ShareMessage = Annotated[str, StringConstraints(strip_whitespace=True, max_length=4000)]
 
 
 class CarePersonRefSchema(CamelModel):
@@ -59,6 +61,9 @@ class CareLogCreateSchema(CamelModel):
     care_case_id: int | None = None
     next_check_in_on: date | None = None
     share_with_elders: bool = False
+    # Rule 22: the first comment of the shared entry's conversation. Only with `shareWithElders` (else
+    # 422 `share_message`); inside a care it is a 409 `inside_care`, as there is no thread there.
+    share_message: ShareMessage | None = None
 
 
 class CareLogUpdateSchema(CamelModel):
@@ -83,6 +88,8 @@ class CareLogCompleteSchema(CamelModel):
     text: str | None = None
     occurred_on: date | None = None
     share_with_elders: bool = False
+    # Rule 22, as on create: only with `shareWithElders` (else 422 `share_message`).
+    share_message: ShareMessage | None = None
 
 
 class CareLogCancelSchema(CamelModel):
@@ -176,7 +183,7 @@ class CareLogShareBodySchema(CamelModel):
     """`POST /care-log/{id}/share` (care-sharing rule 22): an optional message to the elders, which becomes
     the conversation's first comment. Trimmed; nothing left means no message."""
 
-    message: Annotated[str, StringConstraints(strip_whitespace=True, max_length=4000)] | None = None
+    message: ShareMessage | None = None
 
 
 class CareLogConversationSchema(CamelModel):
@@ -291,6 +298,9 @@ class ReportCareDraftFieldsSchema(CamelModel):
     # Only here to be refused (422 `care_case`): a queued entry never goes inside a care.
     care_case_id: int | None = None
     share_with_elders: bool = False
+    # Rule 22: sent as the first comment when the report is submitted. Only with `shareWithElders`
+    # (else 422 `share_message`).
+    share_message: ShareMessage | None = None
 
 
 class ReportCareDraftCreateSchema(ReportCareDraftFieldsSchema):
@@ -317,6 +327,7 @@ class ReportCareDraftSchema(CamelModel):
     people: list[CareLogPersonSchema]
     participants: list[CareLogParticipantSchema]
     share_with_elders: bool
+    share_message: str | None
     created_at: datetime
     updated_at: datetime
 

@@ -27,7 +27,7 @@ from membership_management.data.care.results import CareLogFields, SourceInput
 from membership_management.data.care.services import (
     CareLogInvalidError,
     PersonNotFoundError,
-    add_share,
+    add_share_with_message,
     build_entry,
     check_participants,
     check_people,
@@ -212,6 +212,7 @@ def queue_draft(
     viewer: CareLogViewer,
     today: date,
     share_with_elders: bool = False,
+    share_message: str | None = None,
 ) -> ReportCareDraft:
     """Create (`draft_id` None, with its `row`) or replace the writer's queued entry `draft_id`, validated
     as `POST /care-log` validates and committed. The entry is loaded under the report's lock, so one deleted
@@ -245,6 +246,7 @@ def queue_draft(
     draft.payload = payload_of(fields)
     draft.author_perms = perms
     draft.share_with_elders = share_with_elders
+    draft.share_message = share_message if share_with_elders else None
     draft.updated_at = datetime.now().astimezone()
     session.commit()
     return draft
@@ -290,6 +292,7 @@ def create_queued_entries(
     today: date,
     drop_unreachable: bool = False,
     share_event_ids: list[int] | None = None,
+    comment_event_ids: list[int] | None = None,
 ) -> list[CareLogEntry]:
     """Rule 68, inside the submit's transaction (no commit here): lock the report's queue, build every
     entry as its writer (their viewer, today's scopes), and only when all are valid add them and delete the
@@ -299,7 +302,9 @@ def create_queued_entries(
     droppable ones are deleted instead and the rest is created; a non-droppable failure still raises.
     `viewers` has every writer in the queue (the caller builds it after the report's lock, which queue
     writes also take). Queued entries with `share_with_elders` are shared as their writer in the same
-    transaction while sharing is enabled."""
+    transaction while sharing is enabled, with their `share_message` as the thread's first comment
+    (care-sharing rule 22) on the side their stored perms give; the comment events' ids go to
+    `comment_event_ids`."""
     drafts: Sequence[ReportCareDraft] = list(
         session.scalars(
             select(ReportCareDraft)
@@ -332,11 +337,18 @@ def create_queued_entries(
     if notification_settings.care_log_share_notifications_enabled:
         for draft, entry in created_pairs:
             if draft.share_with_elders and entry.status == CareLogStatus.DONE:
-                _, event_id = add_share(
-                    session, entry, user_id=draft.author_user_id, member_id=draft.author_member_id
+                event_id, comment_event_id = add_share_with_message(
+                    session,
+                    entry,
+                    user_id=draft.author_user_id,
+                    member_id=draft.author_member_id,
+                    message=draft.share_message,
+                    side="elders" if "all" in draft.author_perms.get("smallGroups", ()) else "leaders",
                 )
                 if share_event_ids is not None:
                     share_event_ids.append(event_id)
+                if comment_event_ids is not None and comment_event_id is not None:
+                    comment_event_ids.append(comment_event_id)
     for draft in drafts:
         session.delete(draft)  # the created ones become entries; the dropped ones are gone for good
     session.flush()

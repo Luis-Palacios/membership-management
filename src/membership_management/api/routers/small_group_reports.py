@@ -934,6 +934,7 @@ def post_submit_small_group_report(
     report = _report_or_404(db, report_id, scope)
     created_by: list[str] = []  # the author (`sub`) of each entry created
     share_event_ids: list[int] = []
+    comment_event_ids: list[int] = []
 
     def create_queued(session: Session, locked: SmallGroupReport) -> None:
         # Care spec rule 68: queued care entries become entries as their writers, in this transaction.
@@ -950,6 +951,7 @@ def post_submit_small_group_report(
             today=church_today(),
             drop_unreachable=body.drop_unreachable,
             share_event_ids=share_event_ids,
+            comment_event_ids=comment_event_ids,
         )
         created_by.extend(entry.author_user_id for entry in entries)
 
@@ -991,7 +993,7 @@ def post_submit_small_group_report(
     if event_id is not None:
         # Report submitted emails, best-effort, after the response (same fast path as comments).
         background_tasks.add_task(run_fast_path, event_id)
-    for share_event_id in share_event_ids:
+    for share_event_id in [*share_event_ids, *comment_event_ids]:
         background_tasks.add_task(run_fast_path, share_event_id)
     # Not through the visibility check: someone who started the draft and no longer leads the group loses
     # sight of the report the moment it is submitted, and still gets back what they just submitted.

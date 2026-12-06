@@ -122,6 +122,15 @@ def _linked_member(member: Member | None) -> Member:
     return member
 
 
+def _share_message(share_with_elders: bool, message: str | None) -> str | None:
+    """Care-sharing rule 22 on the checkbox paths: the message (trimmed by the schema; nothing left is
+    none), only with `shareWithElders` (else 422 `share_message`)."""
+    cleaned = message or None
+    if cleaned is not None and not share_with_elders:
+        raise CodedHTTPError(422, "A message goes with sharing: send `shareWithElders` too.", "share_message")
+    return cleaned
+
+
 def _http_error(exc: Exception) -> HTTPException:
     """Map a care log domain error to its HTTP error."""
     if isinstance(exc, CareLogInvalidError):
@@ -236,6 +245,7 @@ def post_entry(
     background_tasks: BackgroundTasks,
 ) -> CareLogCreatedSchema:
     author = _linked_member(member)
+    share_message = _share_message(body.share_with_elders, body.share_message)
     if body.share_with_elders:
         ensure_sharing_enabled()
     in_care = body.care_case_id is not None
@@ -281,6 +291,7 @@ def post_entry(
                 next_check_in_on=body.next_check_in_on,
                 today=church_today(),
                 share=body.share_with_elders,
+                share_message=share_message,
             )
             if written.share_event_id is not None:
                 background_tasks.add_task(run_fast_path, written.share_event_id)
@@ -295,7 +306,7 @@ def post_entry(
                     "check_in_moved": written.check_in_moved,
                 }
             )
-        entry, share_event_id = create_entry(
+        entry, share_event_id, comment_event_id = create_entry(
             db,
             ctx.viewer,
             fields,
@@ -304,6 +315,8 @@ def post_entry(
             source=source,
             today=church_today(),
             share=body.share_with_elders,
+            share_message=share_message,
+            share_side=comment_side(ctx.claims),
         )
     except (
         CareLogInvalidError,
@@ -312,10 +325,13 @@ def post_entry(
         CareForbiddenError,
         CareConflictError,
         CareNotFoundError,
+        InsideCareError,
     ) as exc:
         raise _http_error(exc) from exc
     if share_event_id is not None:
         background_tasks.add_task(run_fast_path, share_event_id)
+    if comment_event_id is not None:
+        background_tasks.add_task(run_fast_path, comment_event_id)
     return CareLogCreatedSchema.model_validate(_schema(db, ctx, entry), from_attributes=True)
 
 
@@ -542,6 +558,7 @@ def post_complete(
 ) -> CareLogEntrySchema:
     entry = _entry_or_404(db, entry_id, ctx)
     _author_or_participant(entry, ctx)
+    share_message = _share_message(body.share_with_elders, body.share_message)
     share_by: tuple[str, int] | None = None
     if body.share_with_elders:
         ensure_sharing_enabled()
@@ -549,7 +566,7 @@ def post_complete(
             raise CodedHTTPError(409, "Link your account to a member to share care.", "link_member")
         share_by = (ctx.claims.sub, ctx.member.id)
     try:
-        entry, share_event_id = complete_entry(
+        entry, share_event_id, comment_event_id = complete_entry(
             db,
             entry,
             text=body.text,
@@ -557,11 +574,15 @@ def post_complete(
             today=church_today(),
             user_id=ctx.claims.sub,
             share_by=share_by,
+            share_message=share_message,
+            share_side=comment_side(ctx.claims),
         )
-    except (CareLogInvalidError, NotPlannedError, EntryGoneError) as exc:
+    except (CareLogInvalidError, NotPlannedError, EntryGoneError, InsideCareError) as exc:
         raise _http_error(exc) from exc
     if share_event_id is not None:
         background_tasks.add_task(run_fast_path, share_event_id)
+    if comment_event_id is not None:
+        background_tasks.add_task(run_fast_path, comment_event_id)
     return _schema(db, ctx, entry)
 
 

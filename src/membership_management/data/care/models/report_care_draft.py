@@ -1,7 +1,18 @@
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Identity, Index, String, false, func
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Identity,
+    Index,
+    String,
+    Text,
+    false,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -40,6 +51,8 @@ class ReportCareDraft(MemberManagementBase):
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
     author_perms: Mapped[dict[str, list[str]]] = mapped_column(JSONB)
     share_with_elders: Mapped[bool] = mapped_column(Boolean, server_default=false(), default=False)
+    # Care-sharing rule 22: the first comment of the shared entry's conversation, written at submit.
+    share_message: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

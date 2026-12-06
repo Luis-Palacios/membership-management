@@ -35,6 +35,8 @@ from membership_management.data.outbox.models import OutboxEvent
 from membership_management.data.small_groups.models import (
     ReportConversation,
     ReportConversationComment,
+    ReportStatus,
+    SmallGroup,
     SmallGroupReport,
     SmallGroupReportAttendance,
 )
@@ -327,6 +329,187 @@ class TestCareConversationMovesAndShares(_ConversationDbBase):
         ):
             r = self.client.post(f"/care-log/{inside.id}/share", json={"message": "FYI"})
         self.assertEqual((409, "inside_care"), (r.status_code, r.json()["code"]))
+
+
+LEADER = {
+    "careLog": ["view", "create"],
+    "smallGroups": ["view"],
+    "smallGroupReports": ["view", "create", "submit"],
+}
+DONE_ENTRY = {
+    "kind": "call",
+    "status": "done",
+    "occurredOn": "2026-11-15",
+    "text": "Good call",
+    "shareWithElders": True,
+}
+
+
+class TestShareMessageOnTheCheckboxPaths(_ConversationDbBase):
+    """Care-sharing rule 22 on create, complete and queued entries: `shareMessage` is the thread's first
+    comment, written as `POST /share` writes it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.group("North", [self.carol], leader=self.alice)
+        self.as_(self.alice, LEADER)
+        for p in (
+            patch.object(notification_settings, "care_log_share_notifications_enabled", True),
+            patch.object(notification_settings, "care_log_conversation_notifications_enabled", True),
+            patch("membership_management.api.routers.care_log.run_fast_path"),
+            patch("membership_management.api.routers.small_group_reports.run_fast_path"),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def create(self, **extra: object) -> dict:
+        body = {**DONE_ENTRY, "people": [{"memberId": self.carol.id}], **extra}
+        r = self.client.post("/care-log", json=body)
+        self.assertEqual(201, r.status_code, r.text)
+        return r.json()
+
+    def comments(self) -> list[CareLogConversationComment]:
+        return list(
+            self.db.scalars(select(CareLogConversationComment).order_by(CareLogConversationComment.id))
+        )
+
+    def test_create_with_a_message_shares_and_starts_the_thread(self) -> None:
+        created = self.create(shareMessage="  Please pray  ")
+        self.assertIsNotNone(created["share"])
+        (comment,) = self.comments()
+        self.assertEqual(
+            ("Please pray", "leaders", "user-alice"), (comment.body, comment.side, comment.author_user_id)
+        )
+        self.assertEqual(created["id"], comment.conversation.care_log_entry_id)
+        self.assertEqual(1, created["conversation"]["commentCount"])
+        (event,) = self.db.scalars(select(OutboxEvent).where(OutboxEvent.event_type == COMMENT_ADDED)).all()
+        self.assertTrue(event.payload["fromShare"])
+
+    def test_create_without_a_message_or_with_a_blank_one_starts_no_thread(self) -> None:
+        self.create()
+        self.create(shareMessage="   ")
+        self.assertEqual([], self.comments())
+
+    def test_a_message_needs_the_share_and_has_a_limit(self) -> None:
+        body = {**DONE_ENTRY, "people": [{"memberId": self.carol.id}], "shareMessage": "Hi"}
+        r = self.client.post("/care-log", json={**body, "shareWithElders": False})
+        self.assertEqual((422, "share_message"), (r.status_code, r.json()["code"]))
+        r = self.client.post("/care-log", json={**body, "shareMessage": "x" * 4001})
+        self.assertEqual(422, r.status_code)
+        self.assertEqual([], self.comments())
+        self.assertEqual([], list(self.db.scalars(select(CareLogEntryShare))))
+
+    def test_an_elder_writes_the_first_comment_on_the_elders_side(self) -> None:
+        self.as_(self.erin, ELDER)
+        self.create(shareMessage="FYI")
+        self.assertEqual(["elders"], [c.side for c in self.comments()])
+
+    def test_a_message_on_an_entry_inside_a_care_is_refused(self) -> None:
+        care = self.care(self.alice, [self.carol])
+        self.as_(self.erin, {**ELDER, "care": ["view", "update", "all"]})
+        r = self.client.post(
+            "/care-log",
+            json={**DONE_ENTRY, "careCaseId": care.id, "shareMessage": "FYI", "people": []},
+        )
+        self.assertEqual((409, "inside_care"), (r.status_code, r.json()["code"]))
+        self.assertEqual([], list(self.db.scalars(select(CareLogEntryShare))))
+
+    def test_complete_with_a_message_shares_and_starts_the_thread(self) -> None:
+        planned = self.entry(self.alice, [self.carol], status=CareLogStatus.PLANNED)
+        r = self.client.post(
+            f"/care-log/{planned.id}/complete",
+            json={
+                "text": "Went well",
+                "occurredOn": "2026-11-15",
+                "shareWithElders": True,
+                "shareMessage": " Pray ",
+            },
+        )
+        self.assertEqual(200, r.status_code, r.text)
+        self.assertIsNotNone(r.json()["share"])
+        (comment,) = self.comments()
+        self.assertEqual(("Pray", planned.id), (comment.body, comment.conversation.care_log_entry_id))
+        r = self.client.post(
+            f"/care-log/{self.entry(self.alice, [self.carol], status=CareLogStatus.PLANNED).id}/complete",
+            json={"text": "Went well", "occurredOn": "2026-11-15", "shareMessage": "Hi"},
+        )
+        self.assertEqual((422, "share_message"), (r.status_code, r.json()["code"]))
+
+    def report(self) -> SmallGroupReport:
+        group = self.db.scalar(select(SmallGroup).where(SmallGroup.name == "North"))
+        report = SmallGroupReport(
+            small_group_id=present(group).id,
+            meeting_date=date(2026, 11, 10),
+            held=True,
+            status=ReportStatus.DRAFT,
+            started_by_member_id=self.alice.id,
+        )
+        self.db.add(report)
+        self.db.flush()
+        for member in (self.alice, self.carol):
+            self.db.add(
+                SmallGroupReportAttendance(
+                    report_id=report.id, member_id=member.id, attended_group=True, attended_church=True
+                )
+            )
+        self.db.flush()
+        return report
+
+    def test_a_queued_entry_sends_its_message_when_the_report_is_submitted(self) -> None:
+        report = self.report()
+        url = f"/small-group-reports/{report.id}/care-drafts"
+        queued = {
+            "row": {"memberId": self.carol.id},
+            "kind": "call",
+            "status": "done",
+            "occurredOn": "2026-11-10",
+            "people": [{"memberId": self.carol.id}],
+            "text": "Followed up",
+        }
+        r = self.client.post(url, json={**queued, "shareMessage": "Hi"})
+        self.assertEqual((422, "share_message"), (r.status_code, r.json()["code"]))
+        r = self.client.post(url, json={**queued, "shareWithElders": True, "shareMessage": "  Draft words "})
+        self.assertEqual(201, r.status_code, r.text)
+        self.assertEqual("Draft words", r.json()["shareMessage"])
+        draft_id = r.json()["id"]
+        fields = {k: v for k, v in queued.items() if k != "row"}
+        r = self.client.patch(
+            f"{url}/{draft_id}", json={**fields, "shareWithElders": True, "shareMessage": "Final words"}
+        )
+        self.assertEqual("Final words", r.json()["shareMessage"])
+        r = self.client.patch(f"{url}/{draft_id}", json={**fields, "shareMessage": "Hi"})
+        self.assertEqual((422, "share_message"), (r.status_code, r.json()["code"]))
+        self.assertEqual([], self.comments())  # nothing is written before the submit
+        r = self.client.post(f"/small-group-reports/{report.id}/submit", json={"version": report.version})
+        self.assertEqual(200, r.status_code, r.text)
+        self.assertEqual(1, r.json()["careEntriesCreated"])
+        (comment,) = self.comments()
+        self.assertEqual(
+            ("Final words", "leaders", "user-alice"), (comment.body, comment.side, comment.author_user_id)
+        )
+        self.assertIsNotNone(self.db.scalar(select(CareLogEntryShare)))
+        (event,) = self.db.scalars(select(OutboxEvent).where(OutboxEvent.event_type == COMMENT_ADDED)).all()
+        self.assertTrue(event.payload["fromShare"])
+
+    def test_a_queued_entry_without_a_message_starts_no_thread(self) -> None:
+        report = self.report()
+        r = self.client.post(
+            f"/small-group-reports/{report.id}/care-drafts",
+            json={
+                "row": {"memberId": self.carol.id},
+                "kind": "call",
+                "status": "done",
+                "occurredOn": "2026-11-10",
+                "people": [{"memberId": self.carol.id}],
+                "text": "Followed up",
+                "shareWithElders": True,
+            },
+        )
+        self.assertEqual((201, None), (r.status_code, r.json()["shareMessage"]))
+        r = self.client.post(f"/small-group-reports/{report.id}/submit", json={"version": report.version})
+        self.assertEqual(200, r.status_code, r.text)
+        self.assertEqual([], self.comments())
+        self.assertIsNotNone(self.db.scalar(select(CareLogEntryShare)))
 
 
 REPORT_READER = {"smallGroups": ["view", "all"], "smallGroupReports": ["view", "viewObservations"]}
