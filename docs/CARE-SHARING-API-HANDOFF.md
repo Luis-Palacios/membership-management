@@ -18,7 +18,7 @@ Branch **`feature/care-sharing`**. Each stage: `uv run ruff check .`, `uv run ty
 | 4. Outbox event `care_log_entry.shared`, consumer, and worker integration | ✅ | `16fd6c3` |
 | 5. Notification preferences (`careLogShare` in `email`, `available`, `push`, `availablePush`) | ✅ | `501dceb` |
 | 6. Automated tests & final verification | ✅ | `58c6b49` |
-| 7. PR #90 review fixes | ✅ | *(this commit)* |
+| 7. PR #90 review fixes | ✅ | `c989ad5` |
 
 ## Plan per stage
 
@@ -55,15 +55,18 @@ Rules 16–29 and *Contracts → membership-management → Part 2* of `../docs/s
 
 | Stage | Status | Commit |
 | --- | --- | --- |
-| Handoff Part 2 written | ✅ | *(this commit)* |
+| Handoff Part 2 written | ✅ | `c3f4c15` |
 | 1. Migration & models (`care_log_conversations`, comments, revisions, reads, notify state) | ✅ | `e57ad13` |
 | 2. Flag `CARE_LOG_CONVERSATION_NOTIFICATIONS_ENABLED`, token check, `.env.example`, worker gating | ✅ | `7f1d110` |
 | 3. Thread service, routes, schemas (`conversation`, `canComment`, share `message`, `has_conversation`) | ✅ | `fea7d09` |
 | 4. Inbox: care threads in list, counts, read-all, badge, dashboards | ✅ | `32e6cc6` |
 | 5. Event `care_log_conversation.comment_added`, consumer, in-app read on open | ✅ | `5423931` |
 | 6. Preferences (`careLogConversation`) | ✅ | `c7583e5` |
-| 7. Seed | ✅ | *(this commit)* |
-| 8. Tests & final verification | ✅ | *(this commit)* |
+| 7. Seed | ✅ | `0e0b48c` |
+| 8. Tests & final verification | ✅ | `cc3800c` |
+| 9. Review: a share's message comment doesn't notify the share's recipients (`fromShare`) | ✅ | `a9d7906` |
+| 10. Review: care threads filtered by a group only for callers who reach it (care rule 52) | ✅ | `6a28663` |
+| 11. Review: `shareMessage` on create, complete and queued entries (rule 22), migration `b3c1d7e9a2f4` | ✅ | `0b59cc9` |
 
 ## Plan per stage
 
