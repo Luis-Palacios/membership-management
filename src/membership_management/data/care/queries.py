@@ -294,7 +294,7 @@ def _timeline_entries(viewer: CareLogViewer, person: PersonKey) -> tuple[ColumnE
     )
 
 
-def _about_person_in_group(small_group_id: int) -> ColumnElement[bool]:
+def about_person_in_group(small_group_id: int) -> ColumnElement[bool]:
     """The entry is about at least one member or guest currently in the group (an active membership row)."""
     active = (SmallGroupMember.small_group_id == small_group_id, SmallGroupMember.left_at.is_(None))
     return exists().where(
@@ -361,7 +361,7 @@ def care_log_range_query(
             )
         query = query.where(by_me)
     if small_group_id is not None:
-        query = query.where(_about_person_in_group(small_group_id))
+        query = query.where(about_person_in_group(small_group_id))
     if kinds:
         query = query.where(CareLogEntry.kind.in_(kinds))
     return query

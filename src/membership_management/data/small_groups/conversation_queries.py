@@ -354,30 +354,30 @@ def inbox_total_query(
     )
 
 
-def inbox_rows_query(
+def inbox_keys_query(
     group_ids: frozenset[int] | None,
     user_id: str,
     my_side: str,
     tab: str,
     small_group_id: int | None,
-    limit: int,
-    offset: int,
     resolved_since: datetime | None = None,
 ) -> Select:
-    """One page of threads, newest activity first, each with its newest comment (lateral join).
+    """The tab's report threads as `(kind, id, last_comment_at)`: merged with the care threads' keys
+    (`care/conversation_inbox.py`), cut to a page, then `inbox_rows_query` reads the page's rows."""
+    return _tab_threads(group_ids, user_id, my_side, tab, small_group_id, resolved_since).add_columns(
+        literal("report", String).label("kind"),
+        ReportConversation.id.label("id"),
+        ReportConversation.last_comment_at.label("last_comment_at"),
+    )
+
+
+def inbox_rows_query(user_id: str, thread_ids: list[int]) -> Select:
+    """The given report threads (one page of the inbox), each with its newest comment (lateral join).
 
     The comment shown is the newest non-deleted one; a thread whose comments are all deleted shows its
-    newest (deleted) one instead, so every row has a `lastComment`. The page is cut first (`page`), so
-    the per-thread comment lookups run for the rows returned, not for every thread in the audience.
+    newest (deleted) one instead, so every row has a `lastComment`. The page is cut first (by the
+    caller), so the per-thread comment lookups run for the rows returned, not for every thread.
     """
-    page = (
-        _tab_threads(group_ids, user_id, my_side, tab, small_group_id, resolved_since)
-        .add_columns(ReportConversation.id.label("id"))
-        .order_by(ReportConversation.last_comment_at.desc(), ReportConversation.id.desc())
-        .limit(limit)
-        .offset(offset)
-    )
-    page_ids = page.subquery("page")
     last_comment = (
         select(
             ReportConversationComment.author_user_id.label("author_user_id"),
@@ -436,8 +436,7 @@ def inbox_rows_query(
             last_comment.c.deleted_at.label("lc_deleted_at"),
             comment_count.label("comment_count"),
         )
-        .select_from(page_ids)
-        .join(ReportConversation, ReportConversation.id == page_ids.c.id)
+        .select_from(ReportConversation)
         .join(SmallGroupReport, SmallGroupReport.id == ReportConversation.report_id)
         .join(SmallGroup, SmallGroup.id == SmallGroupReport.small_group_id)
         # Outer: a section thread has neither a member nor a guest.
@@ -446,7 +445,7 @@ def inbox_rows_query(
         .outerjoin(resolver, resolver.id == ReportConversation.resolved_by_member_id)
         .outerjoin(read, and_(read.conversation_id == ReportConversation.id, read.user_id == user_id))
         .join(last_comment, true())
-        .order_by(ReportConversation.last_comment_at.desc(), ReportConversation.id.desc())
+        .where(ReportConversation.id.in_(thread_ids))
     )
     return query
 

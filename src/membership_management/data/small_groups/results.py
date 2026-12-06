@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
-from membership_management.data.care.models import CareLogEntry, CareStatus, CareVisibility
+from membership_management.data.care.models import CareLogEntry, CareLogKind, CareStatus, CareVisibility
 from membership_management.data.guests.models import GuestInactiveReason, GuestStatus
 from membership_management.data.members.models import MemberInactiveReason, MemberStatus
 from membership_management.data.small_groups.models import (
@@ -613,6 +613,15 @@ class InboxLastComment(NamedTuple):
     created_at: datetime
 
 
+class InboxCareLogEntry(NamedTuple):
+    """What a care thread is about (care-sharing Part 2, rule 23): the entry, with its people."""
+
+    id: int
+    kind: CareLogKind
+    occurred_on: date
+    people: list[ConversationPerson]
+
+
 class InboxRow(NamedTuple):
     id: int
     status: ConversationStatus
@@ -623,11 +632,13 @@ class InboxRow(NamedTuple):
     # Who the thread is about, a member or a guest; None for a section thread.
     person: ConversationPerson | None
     section: ReportSection | None
-    group: InboxGroup
-    report: InboxReport
+    # Both None exactly when `care_log_entry` is set.
+    group: InboxGroup | None
+    report: InboxReport | None
     last_comment: InboxLastComment
     resolved_by: ConversationMember | None
     comment_count: int
+    care_log_entry: InboxCareLogEntry | None = None
 
 
 class InboxCounts(NamedTuple):

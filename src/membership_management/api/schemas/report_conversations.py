@@ -4,7 +4,9 @@ from typing import Annotated, Literal
 from pydantic import Discriminator, StringConstraints, Tag
 
 from membership_management.api.schemas.base import CamelModel
+from membership_management.api.schemas.care_log import CareLogPersonSchema
 from membership_management.api.schemas.person import PersonSchema
+from membership_management.data.care.models import CareLogKind
 from membership_management.data.small_groups.models import (
     ConversationSide,
     ConversationStatus,
@@ -150,6 +152,16 @@ class InboxLastCommentSchema(CamelModel):
     created_at: datetime
 
 
+class InboxCareLogEntrySchema(CamelModel):
+    """What a care thread is about (care-sharing Part 2, rule 23): the entry's kind and date, and the
+    people it is about (`viewable` says whether the caller may open their page, tags rule 12)."""
+
+    id: int
+    kind: CareLogKind
+    occurred_on: date
+    people: list[CareLogPersonSchema]
+
+
 class InboxItemSchema(CamelModel):
     id: int
     status: ConversationStatus
@@ -158,8 +170,10 @@ class InboxItemSchema(CamelModel):
     anchor: ConversationAnchorSchema
     # Who it's about, a member or a guest; null for a section thread.
     person: PersonSchema | None
-    group: InboxGroupSchema
-    report: InboxReportSchema
+    # `group` and `report` are null exactly when `careLogEntry` is set (a care thread has neither).
+    group: InboxGroupSchema | None
+    report: InboxReportSchema | None
+    care_log_entry: InboxCareLogEntrySchema | None = None
     last_comment: InboxLastCommentSchema
     resolved_by: ConversationPersonSchema | None
     comment_count: int

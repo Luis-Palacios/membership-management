@@ -1,11 +1,14 @@
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import Row, exists, func, select
+from sqlalchemy import Row, Select, exists, func, select, union_all
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from membership_management.data.care import conversation_inbox as care_inbox
+from membership_management.data.care.access_rules import CareLogViewer
 from membership_management.data.small_groups.conversation_notifications import comment_added_event
 from membership_management.data.small_groups.conversation_queries import (
     badge_query,
@@ -13,6 +16,7 @@ from membership_management.data.small_groups.conversation_queries import (
     conversation_query,
     conversation_subject_key,
     inbox_counts_query,
+    inbox_keys_query,
     inbox_rows_query,
     inbox_total_query,
     last_read_query,
@@ -43,6 +47,7 @@ from membership_management.data.small_groups.results import (
     ConversationSummaries,
     ConversationSummary,
     ConversationThread,
+    InboxCareLogEntry,
     InboxCounts,
     InboxGroup,
     InboxLastComment,
@@ -496,6 +501,10 @@ def _excerpt(body: str) -> str:
     return " ".join(body.split())[:EXCERPT_LENGTH]
 
 
+def _sum_counts(*parts: Sequence[int]) -> InboxCounts:
+    return InboxCounts(*(sum(column) for column in zip(*parts, strict=True)))
+
+
 def get_inbox(
     session: Session,
     *,
@@ -507,79 +516,186 @@ def get_inbox(
     limit: int,
     offset: int,
     resolved_since: datetime | None = None,
+    care_viewer: CareLogViewer | None = None,
 ) -> InboxPage:
-    """Rules 11, 12, 15, 17. `group_ids` is the caller's audience (None = every group).
+    """Rules 11, 12, 15, 17. `group_ids` is the caller's audience (None = every group). `care_viewer`
+    (care-sharing rule 23) is the caller as the care log sees them when they hold `careLog: view`: the
+    care threads of the entries they see are then listed with the report threads, in every tab and count.
 
     The four tab counts ignore `small_group_id` and `resolved_since` (they are the whole inbox, so the
     tabs don't jump when a filter changes); `total` is the filtered tab. `resolved_since` (rule 15,
     Part 1d) keeps threads resolved at or after it; the route allows it only on `resolved`.
     """
-    if group_ids is not None and not group_ids:
-        return InboxPage(items=[], counts=InboxCounts(reply=0, open=0, resolved=0, unread=0), total=0)
-    counts = session.execute(inbox_counts_query(group_ids, user_id, my_side)).one()
-    if small_group_id is not None and group_ids is not None and small_group_id not in group_ids:
-        return InboxPage(items=[], counts=InboxCounts(*counts), total=0)
-    total = (
-        session.scalar(inbox_total_query(group_ids, user_id, my_side, tab, small_group_id, resolved_since))
-        or 0
+    reports_in = group_ids is None or bool(group_ids)
+    # A group outside the report audience lists no report threads (the counts still count them).
+    reports_listed = reports_in and (
+        group_ids is None or small_group_id is None or small_group_id in group_ids
     )
-    rows = session.execute(
-        inbox_rows_query(group_ids, user_id, my_side, tab, small_group_id, limit, offset, resolved_since)
+    count_parts: list[Sequence[int]] = []
+    if reports_in:
+        count_parts.append(session.execute(inbox_counts_query(group_ids, user_id, my_side)).one())
+    if care_viewer is not None:
+        count_parts.append(session.execute(care_inbox.counts_query(care_viewer, user_id, my_side)).one())
+    counts = _sum_counts(*count_parts) if count_parts else InboxCounts(reply=0, open=0, resolved=0, unread=0)
+    total = 0
+    keys: list[Select] = []
+    if reports_listed:
+        total += (
+            session.scalar(
+                inbox_total_query(group_ids, user_id, my_side, tab, small_group_id, resolved_since)
+            )
+            or 0
+        )
+        keys.append(inbox_keys_query(group_ids, user_id, my_side, tab, small_group_id, resolved_since))
+    if care_viewer is not None:
+        total += (
+            session.scalar(
+                care_inbox.total_query(care_viewer, user_id, my_side, tab, small_group_id, resolved_since)
+            )
+            or 0
+        )
+        keys.append(care_inbox.keys_query(care_viewer, user_id, my_side, tab, small_group_id, resolved_since))
+    if not keys:
+        return InboxPage(items=[], counts=counts, total=0)
+    merged = union_all(*keys).subquery("keys")
+    page = session.execute(
+        select(merged.c.kind, merged.c.id)
+        .order_by(merged.c.last_comment_at.desc(), merged.c.kind, merged.c.id.desc())
+        .limit(limit)
+        .offset(offset)
     ).all()
-    items = [
-        InboxRow(
+    report_ids = [r.id for r in page if r.kind == "report"]
+    care_ids = [r.id for r in page if r.kind == "care"]
+    by_key: dict[tuple[str, int], InboxRow] = {}
+    if report_ids:
+        for row in session.execute(inbox_rows_query(user_id, report_ids)):
+            by_key["report", row.id] = _report_inbox_row(row, user_id, my_side)
+    if care_ids:
+        by_key.update(_care_inbox_rows(session, care_ids, user_id, my_side))
+    return InboxPage(items=[by_key[r.kind, r.id] for r in page], counts=counts, total=total)
+
+
+def _last_comment(r: Row, user_id: str) -> InboxLastComment:
+    return InboxLastComment(
+        author_name=r.lc_author_name,
+        mine=r.lc_author_user_id == user_id,
+        deleted=r.lc_deleted_at is not None,
+        excerpt=None if r.lc_deleted_at is not None else _excerpt(r.lc_body),
+        created_at=r.lc_created_at,
+    )
+
+
+def _report_inbox_row(r: Row, user_id: str, my_side: ConversationSide) -> InboxRow:
+    return InboxRow(
+        id=r.id,
+        status=r.status,
+        needs_my_reply=needs_reply(r.status, r.last_comment_side, my_side),
+        unread=is_unread(r.last_comment_user_id, r.last_comment_at, r.last_read_at, user_id),
+        member=ConversationMember(member_id=r.member_id, name=r.member_name)
+        if r.member_id is not None
+        else None,
+        person=_person(r.member_id, r.member_name, r.guest_id, r.guest_name),
+        section=_section(r.section),
+        group=InboxGroup(
+            id=r.group_id,
+            name=r.group_name,
+            closed=r.group_closed_at is not None,
+            audience=r.group_audience,
+        ),
+        report=InboxReport(id=r.report_id, meeting_date=r.meeting_date),
+        last_comment=_last_comment(r, user_id),
+        resolved_by=ConversationMember(member_id=r.resolver_id, name=r.resolver_name)
+        if r.resolver_id is not None
+        else None,
+        comment_count=r.comment_count,
+    )
+
+
+def _care_inbox_rows(
+    session: Session, thread_ids: list[int], user_id: str, my_side: ConversationSide
+) -> dict[tuple[str, int], InboxRow]:
+    rows = session.execute(care_inbox.rows_query(thread_ids, user_id)).all()
+    people: dict[int, list[ConversationPerson]] = {}
+    for p in session.execute(care_inbox.entry_people_query([r.entry_id for r in rows])):
+        person = _person(p.member_id, p.member_name, p.guest_id, p.guest_name)
+        if person is not None:
+            people.setdefault(p.entry_id, []).append(person)
+    return {
+        ("care", r.id): InboxRow(
             id=r.id,
             status=r.status,
             needs_my_reply=needs_reply(r.status, r.last_comment_side, my_side),
             unread=is_unread(r.last_comment_user_id, r.last_comment_at, r.last_read_at, user_id),
-            member=ConversationMember(member_id=r.member_id, name=r.member_name)
-            if r.member_id is not None
-            else None,
-            person=_person(r.member_id, r.member_name, r.guest_id, r.guest_name),
-            section=_section(r.section),
-            group=InboxGroup(
-                id=r.group_id,
-                name=r.group_name,
-                closed=r.group_closed_at is not None,
-                audience=r.group_audience,
-            ),
-            report=InboxReport(id=r.report_id, meeting_date=r.meeting_date),
-            last_comment=InboxLastComment(
-                author_name=r.lc_author_name,
-                mine=r.lc_author_user_id == user_id,
-                deleted=r.lc_deleted_at is not None,
-                excerpt=None if r.lc_deleted_at is not None else _excerpt(r.lc_body),
-                created_at=r.lc_created_at,
-            ),
+            member=None,
+            person=None,
+            section=None,
+            group=None,
+            report=None,
+            last_comment=_last_comment(r, user_id),
             resolved_by=ConversationMember(member_id=r.resolver_id, name=r.resolver_name)
             if r.resolver_id is not None
             else None,
             comment_count=r.comment_count,
+            care_log_entry=InboxCareLogEntry(
+                id=r.entry_id,
+                kind=r.entry_kind,
+                occurred_on=r.entry_occurred_on,
+                people=people.get(r.entry_id, []),
+            ),
         )
         for r in rows
-    ]
-    return InboxPage(items=items, counts=InboxCounts(*counts), total=total)
+    }
 
 
 def mark_all_read(
-    session: Session, *, group_ids: frozenset[int] | None, user_id: str, small_group_id: int | None
+    session: Session,
+    *,
+    group_ids: frozenset[int] | None,
+    user_id: str,
+    small_group_id: int | None,
+    care_viewer: CareLogViewer | None = None,
 ) -> int:
     """Rule 17, *Mark all read*: every thread in the caller's audience (and `small_group_id`) read up to
-    its `last_activity_at`. Returns how many were unread (what leaves the *Unread* tab)."""
-    if group_ids is not None and not group_ids:
-        return 0
-    query = mark_all_read_query(
-        group_ids, user_id, small_group_id, mark_entries=notification_settings.in_app_notifications_enabled
-    )
-    marked = session.scalar(query) or 0
+    its `last_activity_at`, the care threads they see included. Returns how many were unread (what leaves
+    the *Unread* tab)."""
+    marked = 0
+    mark_entries = notification_settings.in_app_notifications_enabled
+    if group_ids is None or group_ids:
+        marked += (
+            session.scalar(mark_all_read_query(group_ids, user_id, small_group_id, mark_entries=mark_entries))
+            or 0
+        )
+    if care_viewer is not None:
+        marked += (
+            session.scalar(
+                care_inbox.mark_all_read_query(
+                    care_viewer, user_id, small_group_id, mark_entries=mark_entries
+                )
+            )
+            or 0
+        )
     session.commit()
     return marked
 
 
 def get_badge(
-    session: Session, *, group_ids: frozenset[int] | None, user_id: str, my_side: ConversationSide
+    session: Session,
+    *,
+    group_ids: frozenset[int] | None,
+    user_id: str,
+    my_side: ConversationSide,
+    care_viewer: CareLogViewer | None = None,
 ) -> ConversationBadge:
-    """The sidebar's Conversations item: the *Needs my reply* number and the unread dot (rule 17)."""
-    if group_ids is not None and not group_ids:
-        return ConversationBadge(needs_my_reply=0, has_unread=False)
-    return ConversationBadge(*session.execute(badge_query(group_ids, user_id, my_side)).one())
+    """The sidebar's Conversations item: the *Needs my reply* number and the unread dot (rule 17), the
+    care threads included (care-sharing rule 23)."""
+    needs_my_reply, has_unread = 0, False
+    if group_ids is None or group_ids:
+        needs_my_reply, has_unread = session.execute(badge_query(group_ids, user_id, my_side)).one()
+    if care_viewer is not None:
+        needs_my_reply += (
+            session.scalar(care_inbox.needs_reply_count_query(care_viewer, user_id, my_side)) or 0
+        )
+        has_unread = has_unread or bool(
+            session.scalar(care_inbox.has_unread_query(care_viewer, user_id, my_side))
+        )
+    return ConversationBadge(needs_my_reply=needs_my_reply, has_unread=bool(has_unread))

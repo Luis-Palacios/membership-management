@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING
 from unittest.mock import patch
+from urllib.parse import quote
 
 from care_db_support import CareDbTestCase
 from fastapi.testclient import TestClient
@@ -21,6 +23,12 @@ from membership_management.data.care.models import (
     CareLogStatus,
 )
 from membership_management.data.outbox.models import OutboxEvent
+from membership_management.data.small_groups.models import (
+    ReportConversation,
+    ReportConversationComment,
+    SmallGroupReport,
+    SmallGroupReportAttendance,
+)
 from membership_management.notifications.config import notification_settings
 
 if TYPE_CHECKING:
@@ -299,3 +307,178 @@ class TestCareConversationMovesAndShares(_ConversationDbBase):
         ):
             r = self.client.post(f"/care-log/{inside.id}/share", json={"message": "FYI"})
         self.assertEqual((409, "inside_care"), (r.status_code, r.json()["code"]))
+
+
+REPORT_READER = {"smallGroups": ["view", "all"], "smallGroupReports": ["view", "viewObservations"]}
+
+
+class TestCareThreadsInTheInbox(_ConversationDbBase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.group_north = self.group("North", [self.carol], leader=self.alice)
+        self.group_south = self.group("South", [self.bob])
+        self.thread = self.comment()  # Alice (leaders' side) on the entry about Carol
+
+    def inbox(self, query: str = "") -> dict:
+        r = self.client.get(f"/report-conversations{query}")
+        self.assertEqual(200, r.status_code, r.text)
+        return r.json()
+
+    def report_thread(self, last_comment_at: datetime, meeting_date: date) -> ReportConversation:
+        report = SmallGroupReport(
+            small_group_id=self.group_north.id,
+            meeting_date=meeting_date,
+            started_by_member_id=self.alice.id,
+            submitted_by_member_id=self.alice.id,
+            submitted_at=datetime.now(UTC),
+            attendances=[
+                SmallGroupReportAttendance(member_id=self.carol.id, attended_group=True, attended_church=True)
+            ],
+        )
+        self.db.add(report)
+        self.db.flush()
+        thread = ReportConversation(
+            report_id=report.id,
+            member_id=self.carol.id,
+            created_by_user_id="user-alice",
+            created_at=last_comment_at,
+            last_comment_at=last_comment_at,
+            last_comment_side="leaders",
+            last_comment_user_id="user-alice",
+            last_activity_at=last_comment_at,
+        )
+        self.db.add(thread)
+        self.db.flush()
+        self.db.add(
+            ReportConversationComment(
+                conversation_id=thread.id,
+                author_user_id="user-alice",
+                author_member_id=self.alice.id,
+                side="leaders",
+                body="About the meeting",
+                created_at=last_comment_at,
+            )
+        )
+        self.db.flush()
+        return thread
+
+    def test_a_care_row_has_the_entry_and_no_group_or_report(self) -> None:
+        self.as_(self.erin, ELDER)
+        body = self.inbox()
+        self.assertEqual(1, len(body["items"]))
+        item = body["items"][0]
+        self.assertEqual(self.thread["id"], item["id"])
+        self.assertIsNone(item["group"])
+        self.assertIsNone(item["report"])
+        self.assertIsNone(item["person"])
+        self.assertEqual({"type": "careLog", "careLogEntryId": self.entry_done.id}, item["anchor"])
+        self.assertEqual(
+            {
+                "id": self.entry_done.id,
+                "kind": "call",
+                "occurredOn": "2026-11-20",
+                "people": [
+                    {"memberId": self.carol.id, "guestId": None, "name": "Carol Person", "viewable": False}
+                ],
+            },
+            item["careLogEntry"],
+        )
+        self.assertEqual("Hello", item["lastComment"]["excerpt"])
+        self.assertTrue(item["needsMyReply"])
+        self.assertTrue(item["unread"])
+        self.assertEqual({"reply": 1, "open": 1, "resolved": 0, "unread": 1}, body["counts"])
+        self.assertEqual(1, body["total"])
+
+    def test_tabs_and_counts_follow_the_callers_side_and_reads(self) -> None:
+        self.as_(self.erin, ELDER)
+        for tab, expected in (("reply", 1), ("unread", 1), ("open", 1), ("resolved", 0)):
+            self.assertEqual(expected, self.inbox(f"?tab={tab}")["total"], tab)
+        self.as_(self.alice)  # wrote it: her side, read
+        self.assertEqual({"reply": 0, "open": 1, "resolved": 0, "unread": 0}, self.inbox()["counts"])
+        self.assertEqual(1, self.inbox("?tab=open")["total"])
+        self.assertEqual(0, self.inbox("?tab=reply")["total"])
+
+    def test_the_badge_counts_care_threads(self) -> None:
+        self.as_(self.erin, ELDER)
+        r = self.client.get("/report-conversations/counts")
+        self.assertEqual({"needsMyReply": 1, "hasUnread": True}, r.json())
+        self.as_(self.alice)
+        r = self.client.get("/report-conversations/counts")
+        self.assertEqual({"needsMyReply": 0, "hasUnread": False}, r.json())
+
+    def test_the_group_filter_keeps_entries_about_someone_in_the_group(self) -> None:
+        self.as_(self.erin, ELDER)
+        self.assertEqual(1, self.inbox(f"?smallGroupId={self.group_north.id}")["total"])
+        self.assertEqual(0, self.inbox(f"?smallGroupId={self.group_south.id}")["total"])
+        # The counts ignore the filter.
+        self.assertEqual(1, self.inbox(f"?smallGroupId={self.group_south.id}")["counts"]["open"])
+
+    def test_without_care_log_view_there_are_no_care_threads(self) -> None:
+        self.as_(self.erin, REPORT_READER)
+        body = self.inbox()
+        self.assertEqual((0, 0), (body["total"], body["counts"]["open"]))
+        self.assertEqual(
+            {"needsMyReply": 0, "hasUnread": False},
+            self.client.get("/report-conversations/counts").json(),
+        )
+        self.as_(self.erin, {"members": ["view"]})
+        self.assertEqual(403, self.client.get("/report-conversations").status_code)
+
+    def test_only_the_entrys_audience_sees_the_thread(self) -> None:
+        self.as_(self.carol)  # the person it is about
+        self.assertEqual(0, self.inbox()["total"])
+        self.assertEqual(
+            {"needsMyReply": 0, "hasUnread": False}, self.client.get("/report-conversations/counts").json()
+        )
+
+    def test_a_deleted_entry_leaves_the_inbox_and_the_badge(self) -> None:
+        self.entry_done.deleted_at = datetime.now(UTC)
+        self.db.flush()
+        self.as_(self.erin, ELDER)
+        self.assertEqual(0, self.inbox()["total"])
+        self.assertEqual(
+            {"needsMyReply": 0, "hasUnread": False}, self.client.get("/report-conversations/counts").json()
+        )
+
+    def test_mark_all_read_includes_care_threads(self) -> None:
+        self.as_(self.erin, ELDER)
+        r = self.client.post("/report-conversations/read-all")
+        self.assertEqual({"marked": 1}, r.json())
+        self.assertFalse(self.inbox()["items"][0]["unread"])
+        self.assertEqual(0, self.inbox()["counts"]["unread"])
+        self.assertEqual({"marked": 0}, self.client.post("/report-conversations/read-all").json())
+        reads = self.db.scalars(
+            select(CareLogConversationRead).where(CareLogConversationRead.user_id == "user-erin")
+        ).all()
+        self.assertEqual(1, len(reads))
+
+    def test_care_and_report_threads_are_merged_newest_first_and_paged(self) -> None:
+        older = self.report_thread(datetime.now(UTC) - timedelta(days=2), date(2026, 11, 1))
+        newer = self.report_thread(datetime.now(UTC) + timedelta(minutes=5), date(2026, 11, 8))
+        self.as_(self.erin, {**ELDER, **REPORT_READER})
+        body = self.inbox("?tab=open")
+        self.assertEqual(3, body["total"])
+        self.assertEqual(
+            [("report", newer.id), ("care", self.thread["id"]), ("report", older.id)],
+            [("care" if i["careLogEntry"] else "report", i["id"]) for i in body["items"]],
+        )
+        self.assertEqual(3, body["counts"]["open"])
+        page = self.inbox("?tab=open&limit=1&offset=1")
+        self.assertEqual([self.thread["id"]], [i["id"] for i in page["items"]])
+        self.assertEqual(3, page["total"])
+        # A group filter that holds only the report threads' group: both kinds are about people in North.
+        self.assertEqual(3, self.inbox(f"?tab=open&smallGroupId={self.group_north.id}")["total"])
+        self.assertEqual(0, self.inbox(f"?tab=open&smallGroupId={self.group_south.id}")["total"])
+
+    def test_resolved_tab_and_period(self) -> None:
+        self.client.post(
+            f"/care-log-conversations/{self.thread['id']}/resolve",
+            json={"lastCommentId": self.thread["comments"][-1]["id"]},
+        )
+        self.as_(self.erin, ELDER)
+        self.assertEqual(1, self.inbox("?tab=resolved")["total"])
+        self.assertEqual(0, self.inbox("?tab=open")["total"])
+        future = quote((datetime.now(UTC) + timedelta(days=1)).isoformat())
+        self.assertEqual(0, self.inbox(f"?tab=resolved&resolvedSince={future}")["total"])
+        past = quote((datetime.now(UTC) - timedelta(days=1)).isoformat())
+        self.assertEqual(1, self.inbox(f"?tab=resolved&resolvedSince={past}")["total"])

@@ -4,7 +4,6 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Qu
 from pydantic import AwareDatetime
 
 from membership_management.api.access import (
-    OptionalSmallGroupScopeDep,
     SmallGroupScope,
     SmallGroupScopeDep,
     comment_side,
@@ -12,16 +11,20 @@ from membership_management.api.access import (
     conversation_group_ids,
     draft_viewer,
     report_visible_to,
+    viewable_people,
 )
+from membership_management.api.care_access import CareContext, CareContextDep
 from membership_management.api.current_member import CurrentMemberDep
 from membership_management.api.dependencies import MembersSessionDep
 from membership_management.api.jwt_auth import (
     AuthClaims,
     CurrentClaimsDep,
     get_current_claims,
+    has_permission,
     require_permission,
 )
 from membership_management.api.rate_limit import default_user_rate_limit, rate_limit
+from membership_management.api.schemas.care_log import CareLogPersonSchema
 from membership_management.api.schemas.person import PersonSchema
 from membership_management.api.schemas.report_conversations import (
     AttendanceAnchorSchema,
@@ -35,6 +38,7 @@ from membership_management.api.schemas.report_conversations import (
     ConversationSummarySchema,
     ConversationThreadSchema,
     GuestAttendanceAnchorSchema,
+    InboxCareLogEntrySchema,
     InboxCountsSchema,
     InboxGroupSchema,
     InboxItemSchema,
@@ -46,6 +50,7 @@ from membership_management.api.schemas.report_conversations import (
     ResolveBodySchema,
     SectionAnchorSchema,
 )
+from membership_management.data.care.access_rules import CareLogViewer
 from membership_management.data.members.models import Member
 from membership_management.data.small_groups.conversation_services import (
     CommentDeletedError,
@@ -79,7 +84,12 @@ from membership_management.data.small_groups.models import (
     ReportStatus,
     SmallGroupReport,
 )
-from membership_management.data.small_groups.results import ConversationPerson, ConversationThread
+from membership_management.data.small_groups.results import (
+    ConversationPerson,
+    ConversationThread,
+    InboxRow,
+    PersonKey,
+)
 from membership_management.data.small_groups.services import get_report
 from membership_management.worker.fast_path import run_fast_path
 
@@ -94,6 +104,20 @@ router = APIRouter(
 
 # Every route but the sidebar badge (`/report-conversations/counts` answers 0 instead of 403).
 _needs_reports_view = Depends(require_permission("smallGroupReports", "view"))
+
+
+def require_inbox_access(claims: CurrentClaimsDep, ctx: CareContextDep) -> None:
+    """The inbox and *Mark all read*: report threads need `smallGroupReports: view` with a small group
+    scope (403 otherwise, as before); someone with `careLog: view` gets in for the care threads alone."""
+    if has_permission(claims, "careLog", "view"):
+        return
+    if not has_permission(claims, "smallGroupReports", "view") or ctx.group_scope is None:
+        raise HTTPException(status_code=403, detail="You don't have permission to do this.")
+
+
+def _care_viewer(claims: AuthClaims, ctx: CareContext) -> CareLogViewer | None:
+    """Care-sharing rule 23: the care threads are listed for whoever holds `careLog: view`."""
+    return ctx.viewer if has_permission(claims, "careLog", "view") else None
 
 
 STALE_THREAD_DETAIL = "There's a new comment since you opened this."
@@ -550,10 +574,14 @@ def post_report_conversation_reopen(
     ),
 )
 def get_report_conversation_counts(
-    db: MembersSessionDep, claims: CurrentClaimsDep, scope: OptionalSmallGroupScopeDep
+    db: MembersSessionDep, claims: CurrentClaimsDep, ctx: CareContextDep
 ) -> ConversationBadgeSchema:
     badge = get_badge(
-        db, group_ids=conversation_group_ids(claims, scope), user_id=claims.sub, my_side=comment_side(claims)
+        db,
+        group_ids=conversation_group_ids(claims, ctx.group_scope),
+        user_id=claims.sub,
+        my_side=comment_side(claims),
+        care_viewer=_care_viewer(claims, ctx),
     )
     return ConversationBadgeSchema(needs_my_reply=badge.needs_my_reply, has_unread=badge.has_unread)
 
@@ -566,20 +594,24 @@ def get_report_conversation_counts(
         " returns how many were unread"
     ),
     dependencies=[
-        _needs_reports_view,
+        Depends(require_inbox_access),
         Depends(rate_limit("30/minute", scope="mark_all_report_conversations_read")),
     ],
 )
 def post_report_conversations_read_all(
     db: MembersSessionDep,
     claims: CurrentClaimsDep,
-    scope: SmallGroupScopeDep,
+    ctx: CareContextDep,
     small_group_id: Annotated[int | None, Query(alias="smallGroupId")] = None,
 ) -> MarkAllReadSchema:
     # Reading needs no linked member (rule 5 is about comments). A group outside the audience marks
     # nothing, like the inbox shows nothing for it (no 404 that would confirm it exists).
     marked = mark_all_read(
-        db, group_ids=conversation_group_ids(claims, scope), user_id=claims.sub, small_group_id=small_group_id
+        db,
+        group_ids=conversation_group_ids(claims, ctx.group_scope),
+        user_id=claims.sub,
+        small_group_id=small_group_id,
+        care_viewer=_care_viewer(claims, ctx),
     )
     return MarkAllReadSchema(marked=marked)
 
@@ -588,12 +620,12 @@ def post_report_conversations_read_all(
     "/report-conversations",
     name="list_report_conversations_inbox",
     description="The inbox: threads across the groups the caller can see, newest first, with tab counts",
-    dependencies=[_needs_reports_view],
+    dependencies=[Depends(require_inbox_access)],
 )
 def get_report_conversation_inbox(
     db: MembersSessionDep,
     claims: CurrentClaimsDep,
-    scope: SmallGroupScopeDep,
+    ctx: CareContextDep,
     tab: InboxTab = "reply",
     small_group_id: Annotated[int | None, Query(alias="smallGroupId")] = None,
     limit: Annotated[int, Query(ge=1, le=50)] = 25,
@@ -611,7 +643,7 @@ def get_report_conversation_inbox(
         raise HTTPException(status_code=422, detail="resolvedSince only applies to the resolved tab.")
     page = get_inbox(
         db,
-        group_ids=conversation_group_ids(claims, scope),
+        group_ids=conversation_group_ids(claims, ctx.group_scope),
         user_id=claims.sub,
         my_side=comment_side(claims),
         tab=tab,
@@ -619,43 +651,15 @@ def get_report_conversation_inbox(
         limit=limit,
         offset=offset,
         resolved_since=resolved_since,
+        care_viewer=_care_viewer(claims, ctx),
     )
+    # Tags rule 12: whose page the caller may open, looked up once for every care row on the page.
+    care_people: set[PersonKey] = {
+        (p.type, p.id) for i in page.items if i.care_log_entry is not None for p in i.care_log_entry.people
+    }
+    viewable = viewable_people(db, claims, care_people, ctx.member_scope, ctx.guest_scope)
     return InboxSchema(
-        items=[
-            InboxItemSchema(
-                id=i.id,
-                status=i.status,
-                needs_my_reply=i.needs_my_reply,
-                unread=i.unread,
-                anchor=_anchor(
-                    i.member.member_id if i.member is not None else None,
-                    i.person.id if i.person is not None and i.person.type == "guest" else None,
-                    i.section,
-                ),
-                person=_person(i.person),
-                group=InboxGroupSchema(
-                    id=i.group.id,
-                    name=i.group.name,
-                    closed=i.group.closed,
-                    audience=i.group.audience,
-                ),
-                report=InboxReportSchema(id=i.report.id, meeting_date=i.report.meeting_date),
-                last_comment=InboxLastCommentSchema(
-                    author_name=i.last_comment.author_name,
-                    mine=i.last_comment.mine,
-                    deleted=i.last_comment.deleted,
-                    excerpt=i.last_comment.excerpt,
-                    created_at=i.last_comment.created_at,
-                ),
-                resolved_by=ConversationPersonSchema(
-                    member_id=i.resolved_by.member_id, name=i.resolved_by.name
-                )
-                if i.resolved_by is not None
-                else None,
-                comment_count=i.comment_count,
-            )
-            for i in page.items
-        ],
+        items=[_inbox_item(i, viewable) for i in page.items],
         counts=InboxCountsSchema(
             reply=page.counts.reply,
             open=page.counts.open,
@@ -663,4 +667,60 @@ def get_report_conversation_inbox(
             unread=page.counts.unread,
         ),
         total=page.total,
+    )
+
+
+def _inbox_item(i: InboxRow, viewable: frozenset[PersonKey]) -> InboxItemSchema:
+    care = i.care_log_entry
+    return InboxItemSchema(
+        id=i.id,
+        status=i.status,
+        needs_my_reply=i.needs_my_reply,
+        unread=i.unread,
+        anchor=CareLogAnchorSchema(care_log_entry_id=care.id)
+        if care is not None
+        else _anchor(
+            i.member.member_id if i.member is not None else None,
+            i.person.id if i.person is not None and i.person.type == "guest" else None,
+            i.section,
+        ),
+        person=_person(i.person),
+        group=InboxGroupSchema(
+            id=i.group.id,
+            name=i.group.name,
+            closed=i.group.closed,
+            audience=i.group.audience,
+        )
+        if i.group is not None
+        else None,
+        report=InboxReportSchema(id=i.report.id, meeting_date=i.report.meeting_date)
+        if i.report is not None
+        else None,
+        care_log_entry=InboxCareLogEntrySchema(
+            id=care.id,
+            kind=care.kind,
+            occurred_on=care.occurred_on,
+            people=[
+                CareLogPersonSchema(
+                    member_id=p.id if p.type == "member" else None,
+                    guest_id=p.id if p.type == "guest" else None,
+                    name=p.name,
+                    viewable=(p.type, p.id) in viewable,
+                )
+                for p in care.people
+            ],
+        )
+        if care is not None
+        else None,
+        last_comment=InboxLastCommentSchema(
+            author_name=i.last_comment.author_name,
+            mine=i.last_comment.mine,
+            deleted=i.last_comment.deleted,
+            excerpt=i.last_comment.excerpt,
+            created_at=i.last_comment.created_at,
+        ),
+        resolved_by=ConversationPersonSchema(member_id=i.resolved_by.member_id, name=i.resolved_by.name)
+        if i.resolved_by is not None
+        else None,
+        comment_count=i.comment_count,
     )
