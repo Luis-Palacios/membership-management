@@ -13,9 +13,9 @@ Branch **`feature/group-member-order`**. Each stage: `uv run ruff check .`, `uv 
 | --- | --- | --- |
 | Handoff written | ✅ | `6487313` |
 | 1. Migration & model (`small_group_roster_positions`) | ✅ | `8a496da` |
-| 2. Ordering (`_roster_order`, `roster_on_date`, `get_report`, `_detail`) & leaving-path cleanup | ✅ | `cbec21b` |
-| 3. `PUT /small-groups/{small_group_id}/roster-order` route, schemas & service | ⬜ | — |
-| 4. Automated tests & final verification | ⬜ | — |
+| 2. Ordering (`_roster_order`, `roster_on_date`, `build_report_detail`, `_detail`) & leaving-path cleanup | ✅ | `cbec21b` |
+| 3. `PUT /small-groups/{small_group_id}/roster-order` route, schemas & service | ✅ | `5989859` |
+| 4. Automated tests & final verification | ✅ | `06aea6a` |
 
 ## Plan per stage
 
@@ -27,7 +27,7 @@ Branch **`feature/group-member-order`**. Each stage: `uv run ruff check .`, `uv 
    - Generate and review Alembic migration, verify `alembic check` and `upgrade head` / `downgrade -1` / `upgrade head` round-trip. No rows at start (rule 2).
 2. **Ordering & leaving paths.**
    - `get_roster_positions(session, small_group_id) -> dict[PersonKey, int]` and shared sort key in `data/small_groups/services.py`: position first (people without one after, rule 3), then default `_roster_order` (`role`, `guest_id is not None`, `name`, `id`).
-   - Apply in `roster_on_date` (report form), `get_report` (drafts and saved reports, rule 7–8), and `_detail` in `api/routers/small_groups.py` (group page — guests no longer always after members).
+   - Apply in `roster_on_date` (report form), `build_report_detail` (drafts and saved reports, rule 7–8), and `_detail` in `api/routers/small_groups.py` (group page — guests no longer always after members).
    - One helper `delete_roster_position` (and `delete_roster_positions_for_member` for bulk member deactivation) called in the same transaction from every leaving path (rule 4):
      - `remove_small_group_member` (`data/small_groups/services.py`)
      - `remove_guest_from_group` (`data/small_groups/services.py`)
