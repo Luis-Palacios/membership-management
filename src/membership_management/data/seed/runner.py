@@ -10,6 +10,7 @@ from membership_management.data.config import settings
 from membership_management.data.database import MemberManagementBase
 from membership_management.data.seed.care import seed_care_log
 from membership_management.data.seed.care_cases import seed_cares
+from membership_management.data.seed.care_conversations import seed_care_conversations
 from membership_management.data.seed.context import MANAGUA_TZ, SeedContext, Seeder
 from membership_management.data.seed.guests import seed_guests
 from membership_management.data.seed.inactive_guests import seed_inactive_guests
@@ -45,6 +46,8 @@ SEEDERS: list[Seeder] = [
     seed_care_log,
     # Part 2: cares, moving three of the care log's entries inside the story's care.
     seed_cares,
+    # Care-sharing Part 2: two conversations on entries outside a care (adds one entry).
+    seed_care_conversations,
     # Extra members only: one example of each reason of *People to check on*.
     seed_insights,
 ]

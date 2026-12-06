@@ -61,8 +61,8 @@ Rules 16–29 and *Contracts → membership-management → Part 2* of `../docs/s
 | 3. Thread service, routes, schemas (`conversation`, `canComment`, share `message`, `has_conversation`) | ✅ | `fea7d09` |
 | 4. Inbox: care threads in list, counts, read-all, badge, dashboards | ✅ | `32e6cc6` |
 | 5. Event `care_log_conversation.comment_added`, consumer, in-app read on open | ✅ | `5423931` |
-| 6. Preferences (`careLogConversation`) | ☐ | |
-| 7. Seed | ☐ | |
+| 6. Preferences (`careLogConversation`) | ✅ | `c7583e5` |
+| 7. Seed | ✅ | *(this commit)* |
 | 8. Tests & final verification | ☐ | |
 
 ## Plan per stage
