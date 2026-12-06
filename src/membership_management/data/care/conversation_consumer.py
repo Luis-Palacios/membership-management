@@ -100,7 +100,9 @@ def candidate_user_ids(
         return frozenset()
     users = _on_entry_user_ids(session, entry)
     users |= set(session.scalars(participant_user_ids_query(comment.conversation_id)))
-    if comment.side == "leaders":  # share recipients only hear leaders'-side comments (rule 25)
+    # Share recipients only hear leaders'-side comments (rule 25), and not the one a share's message wrote
+    # (the share's own notification tells them).
+    if comment.side == "leaders" and not payload.get("fromShare"):
         users |= _share_recipient_user_ids(session, entry.id)
     users.discard(comment.author_user_id)
     return frozenset(users)
@@ -217,7 +219,7 @@ def process_comment_added(session: Session, event: OutboxEvent, perms_by_user: M
         author_user_id=comment.author_user_id,
         on_entry=_on_entry_user_ids(session, entry),
         commenters=set(session.scalars(participant_user_ids_query(conversation.id))),
-        share_recipients=_share_recipient_user_ids(session, entry.id),
+        share_recipients=set() if payload.get("fromShare") else _share_recipient_user_ids(session, entry.id),
         readers=readers_of_entry(session, perms_by_user, entry.id),
     )
     allowed = pass_throttle(session, conversation.id, chosen, datetime.fromisoformat(payload["occurredAt"]))

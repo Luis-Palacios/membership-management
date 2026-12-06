@@ -581,6 +581,33 @@ class TestCareConversationNotifications(_ConversationDbBase):
         deliveries = self.db.scalars(select(NotificationDelivery)).all()
         self.assertEqual({("email", "care_log_conversation")}, {(d.channel, d.category) for d in deliveries})
 
+    def test_a_shares_message_skips_the_share_recipients_but_later_comments_do_not(self) -> None:
+        other = self.entry(self.alice, [self.carol], participants=[self.bob])
+        with (
+            patch.object(notification_settings, "care_log_share_notifications_enabled", True),
+            patch("membership_management.api.routers.care_log.run_fast_path"),
+        ):
+            r = self.client.post(f"/care-log/{other.id}/share", json={"message": "Please pray"})
+        self.assertEqual(201, r.status_code, r.text)
+        share = present(
+            self.db.scalar(select(CareLogEntryShare).where(CareLogEntryShare.care_log_entry_id == other.id))
+        )
+        self.db.add(
+            CareLogEntryShareRecipient(share_id=share.id, user_id="user-erin", member_id=self.erin.id)
+        )
+        self.db.flush()
+        (event,) = self.events()
+        self.assertTrue(event.payload["fromShare"])
+        # The share's own notification tells erin; this one reaches only the entry's people.
+        self.assertEqual(frozenset({"user-bob"}), candidate_user_ids(self.db, event.payload, ()))
+        self.assertEqual(1, self.run_event(event))
+        self.assertEqual({"user-bob"}, set(self.recipients()))
+        # A later leaders'-side comment on the same thread does reach her (rule 25).
+        self.comment(other.id, "More news")
+        later = self.events()[1]
+        self.assertNotIn("fromShare", later.payload)
+        self.assertEqual(frozenset({"user-bob", "user-erin"}), candidate_user_ids(self.db, later.payload, ()))
+
     def test_one_notification_per_thread_until_the_person_opens_it(self) -> None:
         self.comment(body="One")
         self.run_event(self.events()[0])

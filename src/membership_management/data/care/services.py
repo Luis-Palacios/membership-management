@@ -1049,7 +1049,13 @@ def share_entry(
     comment_event_id: int | None = None
     if message is not None:
         _, comment_event_id = write_comment(
-            session, entry.id, user_id=user_id, author_member_id=member_id, side=side, body=message
+            session,
+            entry.id,
+            user_id=user_id,
+            author_member_id=member_id,
+            side=side,
+            body=message,
+            from_share=True,
         )
     session.commit()
     return (

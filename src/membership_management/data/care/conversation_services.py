@@ -289,10 +289,12 @@ def write_comment(
     author_member_id: int,
     side: ConversationSide,
     body: str,
+    from_share: bool = False,
 ) -> tuple[CareLogConversation, int | None]:
     """Rules 17-21 in the caller's transaction (flushes, never commits): create the thread if needed,
     reopen it if resolved, add the comment and mark the thread read for the author. Returns the thread
-    and the outbox event's id while comment notifications are on (for the fast path), else None."""
+    and the outbox event's id while comment notifications are on (for the fast path), else None.
+    `from_share`: the comment is a share's message (its event skips the share's recipients)."""
     _lock_commentable_entry(session, entry_id)
     conversation = _get_or_create(session, entry_id, user_id, side, _db_now(session))
     session.flush()
@@ -320,7 +322,7 @@ def write_comment(
     event_id = None
     if notification_settings.care_log_conversation_notifications_enabled:
         session.flush()  # comment.id, for the payload
-        event = comment_added_event(comment, starts_thread=starts_thread)
+        event = comment_added_event(comment, starts_thread=starts_thread, from_share=from_share)
         session.add(event)
         session.flush()  # event.id, for the fast path
         event_id = event.id
