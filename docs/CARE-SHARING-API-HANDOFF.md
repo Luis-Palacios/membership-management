@@ -63,7 +63,7 @@ Rules 16–29 and *Contracts → membership-management → Part 2* of `../docs/s
 | 5. Event `care_log_conversation.comment_added`, consumer, in-app read on open | ✅ | `5423931` |
 | 6. Preferences (`careLogConversation`) | ✅ | `c7583e5` |
 | 7. Seed | ✅ | *(this commit)* |
-| 8. Tests & final verification | ☐ | |
+| 8. Tests & final verification | ✅ | *(this commit)* |
 
 ## Plan per stage
 
@@ -78,4 +78,14 @@ Rules 16–29 and *Contracts → membership-management → Part 2* of `../docs/s
 
 ## Deviations
 
-(filled in as they happen)
+- Added table `care_log_conversation_notify_state` (rule 26 throttle); the spec's migration list omits it.
+- The outbox event is written in stage 3 (`write_comment`), not stage 5; the consumer is stage 5.
+- `CareLogInvalidError` and `EntryGoneError` moved to `data/care/errors.py` (re-imported by `services.py`) to avoid an import cycle.
+- `message` exists only on `POST /care-log/{id}/share`. The `shareWithElders` checkbox on create/complete/report-drafts has no message field; staff-app/spec may need a `shareMessage` there. A message on an entry inside a care returns 409 `inside_care`.
+- `entry.conversation` is null without `careLog: view`.
+- The inbox, `/counts` and `/read-all` no longer 403 someone with `careLog: view` but no report permissions. Care rows have `group` and `report` null.
+- `move_preview` also returns 409 `has_conversation`.
+- Resolve and reopen need `careLog: view` and a linked member (409 `link_member`); comment, edit and delete need `careLog: create`.
+- The 60 s head start and fast path follow the report conversation event.
+- Inbox thread ids of the two kinds can collide; clients key rows by `careLogEntry != null`.
+- Seed: the second (resolved) thread is created only if a done, non-care entry by a `seed-user-*` author exists; the last run produced one thread.
