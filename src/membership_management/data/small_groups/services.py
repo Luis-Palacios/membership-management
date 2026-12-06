@@ -371,9 +371,6 @@ def get_small_group_active_guests(
     ]
 
 
-_ROLE_ORDER = {SmallGroupRole.LEADER: 0, SmallGroupRole.CO_LEADER: 1, SmallGroupRole.MEMBER: 2}
-
-
 def roster_on_date(session: Session, small_group_id: int, d: date) -> list[RosterPerson]:
     """Everyone whose membership covers `d` (reports rule 3), ordered by custom position then default."""
     best: dict[PersonKey, RosterPeriod] = {}

@@ -42,3 +42,8 @@ Branch **`feature/group-member-order`**. Each stage: `uv run ruff check .`, `uv 
 4. **Automated tests & final verification.**
    - Unit and DB-backed tests in `tests/test_group_member_order.py` covering default order, custom order with interleaved roles/guests, people without positions after positioned ones, all 5 leaving paths, role change & close group preservation, past report ordering, and `PUT /roster-order` auth/scope/409s/atomic replace.
    - Run `ruff check .`, `ty check`, `alembic check`, and `unittest discover -s tests` (both unit and DB tests).
+
+## Decisions and deviations
+
+- Added `CheckConstraint("position >= 0", name="non_negative_position")` on `small_group_roster_positions` to enforce 0-based positions at the DB level.
+- Extracted `data/small_groups/roster_positions.py` so `small_groups`, `members`, and `guests` services share `get_roster_positions`, `roster_sort_key`, and delete helpers without circular imports.
