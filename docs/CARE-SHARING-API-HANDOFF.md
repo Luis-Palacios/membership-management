@@ -56,7 +56,7 @@ Rules 16–29 and *Contracts → membership-management → Part 2* of `../docs/s
 | Stage | Status | Commit |
 | --- | --- | --- |
 | Handoff Part 2 written | ✅ | *(this commit)* |
-| 1. Migration & models (`care_log_conversations`, comments, revisions, reads, notify state) | ☐ | |
+| 1. Migration & models (`care_log_conversations`, comments, revisions, reads, notify state) | ✅ | `e57ad13` |
 | 2. Flag `CARE_LOG_CONVERSATION_NOTIFICATIONS_ENABLED`, token check, `.env.example`, worker gating | ☐ | |
 | 3. Thread service, routes, schemas (`conversation`, `canComment`, share `message`, `has_conversation`) | ☐ | |
 | 4. Inbox: care threads in list, counts, read-all, badge, dashboards | ☐ | |
