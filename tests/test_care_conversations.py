@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 from unittest.mock import patch
 from urllib.parse import quote
 
@@ -11,17 +11,26 @@ from care_db_support import CareDbTestCase
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from membership_management.api import rate_limit as rate_limit_module
 from membership_management.api.dependencies import get_members_db
 from membership_management.api.jwt_auth import AuthClaims, get_current_claims
 from membership_management.api.main import app
 from membership_management.data.care.case_services import CareConflictError, add_entry_link
+from membership_management.data.care.conversation_consumer import (
+    candidate_user_ids,
+    process_comment_added,
+)
+from membership_management.data.care.conversation_notifications import COMMENT_ADDED
 from membership_management.data.care.models import (
     CareLogConversation,
     CareLogConversationComment,
     CareLogConversationCommentRevision,
     CareLogConversationRead,
+    CareLogEntryShare,
+    CareLogEntryShareRecipient,
     CareLogStatus,
 )
+from membership_management.data.notifications.models import NotificationDelivery, UserNotification
 from membership_management.data.outbox.models import OutboxEvent
 from membership_management.data.small_groups.models import (
     ReportConversation,
@@ -39,6 +48,16 @@ ELDER = {"careLog": ["view", "create", "all"], "smallGroups": ["view", "all"]}
 READ_ONLY = {"careLog": ["view"]}
 
 
+_T = TypeVar("_T")
+
+
+def present(value: _T | None) -> _T:
+    """A row the test just wrote, as non-null for the type checker."""
+    if value is None:
+        raise AssertionError("expected a row")
+    return value
+
+
 def _claims(member: Member, perms: dict[str, list[str]] | None = None) -> AuthClaims:
     return AuthClaims(sub=member.user_id or "", role="user", perms=WRITE if perms is None else perms)
 
@@ -46,6 +65,7 @@ def _claims(member: Member, perms: dict[str, list[str]] | None = None) -> AuthCl
 class _ConversationDbBase(CareDbTestCase):
     def setUp(self) -> None:
         super().setUp()
+        rate_limit_module._storage.reset()  # the comment routes are limited per user and minute
         self.alice = self.member("Alice Author", "user-alice")
         self.bob = self.member("Bob Participant", "user-bob")
         self.carol = self.member("Carol Person", "user-carol")
@@ -482,3 +502,167 @@ class TestCareThreadsInTheInbox(_ConversationDbBase):
         self.assertEqual(0, self.inbox(f"?tab=resolved&resolvedSince={future}")["total"])
         past = quote((datetime.now(UTC) - timedelta(days=1)).isoformat())
         self.assertEqual(1, self.inbox(f"?tab=resolved&resolvedSince={past}")["total"])
+
+
+class TestCareConversationNotifications(_ConversationDbBase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.dan = self.member("Dan Leader", "user-dan")
+        # Erin is an elder the entry was shared with (a recipient of the share).
+        share = CareLogEntryShare(
+            care_log_entry_id=self.entry_done.id,
+            shared_by_user_id="user-alice",
+            shared_by_member_id=self.alice.id,
+        )
+        self.db.add(share)
+        self.db.flush()
+        self.db.add(
+            CareLogEntryShareRecipient(share_id=share.id, user_id="user-erin", member_id=self.erin.id)
+        )
+        self.db.flush()
+        self.perms = {
+            "user-alice": WRITE,
+            "user-bob": WRITE,
+            "user-carol": WRITE,
+            "user-dan": WRITE,
+            "user-erin": ELDER,
+        }
+        self.patches = [
+            patch.object(notification_settings, "care_log_conversation_notifications_enabled", True),
+            patch.object(notification_settings, "in_app_notifications_enabled", True),
+            patch.object(notification_settings, "push_notifications_enabled", False),
+            patch("membership_management.api.routers.care_log_conversations.run_fast_path"),
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def events(self) -> list[OutboxEvent]:
+        return list(
+            self.db.scalars(
+                select(OutboxEvent).where(OutboxEvent.event_type == COMMENT_ADDED).order_by(OutboxEvent.id)
+            )
+        )
+
+    def run_event(self, event: OutboxEvent) -> int:
+        candidates = candidate_user_ids(self.db, event.payload, ())
+        perms = {u: self.perms[u] for u in candidates if u in self.perms}
+        return process_comment_added(self.db, event, perms)
+
+    def recipients(self) -> dict[str, UserNotification]:
+        return {n.user_id: n for n in self.db.scalars(select(UserNotification))}
+
+    def test_the_first_comment_goes_to_the_entry_people_and_the_share_recipients(self) -> None:
+        self.comment(body="Please pray")
+        (event,) = self.events()
+        self.assertTrue(event.payload["startsThread"])
+        self.assertEqual(frozenset({"user-bob", "user-erin"}), candidate_user_ids(self.db, event.payload, ()))
+        self.assertEqual(2, self.run_event(event))  # one email each
+        notified = self.recipients()
+        self.assertEqual({"user-bob", "user-erin"}, set(notified))
+        bob, erin = notified["user-bob"], notified["user-erin"]
+        self.assertEqual(
+            {
+                "actorName": "Alice Author",
+                "kind": "call",
+                "occurredOn": "2026-11-20",
+                "startedBy": "leaders",
+                "reason": "onEntry",
+            },
+            bob.data,
+        )
+        self.assertEqual("elder", erin.data["reason"])
+        self.assertEqual("care-log-conversation.new", bob.template)
+        self.assertEqual("care_log_conversation", bob.category)
+        self.assertEqual(f"/care-log/{self.entry_done.id}", bob.path)
+        thread = present(self.db.scalar(select(CareLogConversation)))
+        self.assertEqual(f"care_log_conversation:{thread.id}", bob.subject_key)
+        self.assertNotIn("Please pray", str(bob.data))
+        deliveries = self.db.scalars(select(NotificationDelivery)).all()
+        self.assertEqual({("email", "care_log_conversation")}, {(d.channel, d.category) for d in deliveries})
+
+    def test_one_notification_per_thread_until_the_person_opens_it(self) -> None:
+        self.comment(body="One")
+        self.run_event(self.events()[0])
+        self.comment(body="Two")
+        second = self.events()[1]
+        self.assertFalse(second.payload["startsThread"])
+        self.assertEqual(0, self.run_event(second))  # bob and erin are still holding the first
+        thread = present(self.db.scalar(select(CareLogConversation)))
+        self.as_(self.bob)
+        self.client.post(f"/care-log-conversations/{thread.id}/read")
+        # Opening the thread marks its in-app entries read (notifications rule 13).
+        self.assertIsNotNone(self.recipients()["user-bob"].read_at)
+        self.assertIsNone(self.recipients()["user-erin"].read_at)
+        self.as_(self.alice)
+        self.comment(body="Three")
+        self.assertEqual(1, self.run_event(self.events()[2]))  # bob again; erin still holds the first
+        newest = present(
+            self.db.scalars(select(UserNotification).order_by(UserNotification.id.desc())).first()
+        )
+        self.assertEqual(("user-bob", "care-log-conversation.reply"), (newest.user_id, newest.template))
+
+    def test_elders_side_comments_skip_the_share_recipients_and_never_the_commenter(self) -> None:
+        self.comment(body="Leaders first")
+        self.run_event(self.events()[0])
+        self.as_(self.erin, ELDER)
+        self.comment(body="Elders answer")
+        answer = self.events()[1]
+        self.assertEqual("elders", answer.payload["side"])
+        self.assertEqual(
+            frozenset({"user-alice", "user-bob"}), candidate_user_ids(self.db, answer.payload, ())
+        )
+        self.run_event(answer)
+        alice = present(
+            self.db.scalar(select(UserNotification).where(UserNotification.user_id == "user-alice"))
+        )
+        self.assertEqual(("onEntry", "leaders"), (alice.data["reason"], alice.data["startedBy"]))
+        self.assertEqual("care-log-conversation.reply", alice.template)
+        erin_entries = self.db.scalars(
+            select(UserNotification).where(UserNotification.user_id == "user-erin")
+        ).all()
+        self.assertEqual(1, len(erin_entries))  # only the leaders'-side one; never the elders' own
+
+    def test_a_commenter_who_is_not_on_the_entry_hears_back_as_commented(self) -> None:
+        # Dan sees the entry through a group he leads that holds Carol.
+        self.group("North", [self.carol], leader=self.dan)
+        leader = {**WRITE, "smallGroups": ["view"]}
+        self.perms["user-dan"] = leader
+        self.as_(self.dan, leader)
+        self.comment(body="From a leader")
+        self.run_event(self.events()[0])
+        self.as_(self.alice)
+        self.comment(body="Thanks")
+        reply = self.events()[1]
+        self.assertIn("user-dan", candidate_user_ids(self.db, reply.payload, ()))
+        self.run_event(reply)
+        dan = present(self.db.scalar(select(UserNotification).where(UserNotification.user_id == "user-dan")))
+        self.assertEqual("commented", dan.data["reason"])
+
+    def test_only_those_who_can_still_read_the_entry_are_told(self) -> None:
+        self.comment()
+        event = self.events()[0]
+        # Bob lost `careLog: view`, Erin is missing from the snapshot: nobody is told.
+        self.assertEqual(0, process_comment_added(self.db, event, {"user-bob": {"careLog": ["create"]}}))
+        # An entry about Bob, with Bob and Carol named: the person never sees it, so Bob isn't told.
+        about = self.entry(self.alice, [self.bob], participants=[self.bob, self.carol])
+        self.comment(about.id)
+        second = self.events()[1]
+        self.assertEqual(
+            frozenset({"user-bob", "user-carol"}), candidate_user_ids(self.db, second.payload, ())
+        )
+        self.assertEqual(1, process_comment_added(self.db, second, self.perms))
+        self.assertEqual(["user-carol"], [n.user_id for n in self.db.scalars(select(UserNotification))])
+
+    def test_a_deleted_entry_gives_nothing(self) -> None:
+        self.comment()
+        event = self.events()[0]
+        self.entry_done.deleted_at = datetime.now(UTC)
+        self.db.flush()
+        self.assertEqual(frozenset(), candidate_user_ids(self.db, event.payload, ()))
+        self.assertEqual(0, self.run_event(event))
+
+    def test_no_event_when_the_flag_is_off(self) -> None:
+        with patch.object(notification_settings, "care_log_conversation_notifications_enabled", False):
+            self.comment()
+        self.assertEqual([], self.events())

@@ -59,7 +59,7 @@ Rules 16–29 and *Contracts → membership-management → Part 2* of `../docs/s
 | 1. Migration & models (`care_log_conversations`, comments, revisions, reads, notify state) | ✅ | `e57ad13` |
 | 2. Flag `CARE_LOG_CONVERSATION_NOTIFICATIONS_ENABLED`, token check, `.env.example`, worker gating | ✅ | `7f1d110` |
 | 3. Thread service, routes, schemas (`conversation`, `canComment`, share `message`, `has_conversation`) | ✅ | `fea7d09` |
-| 4. Inbox: care threads in list, counts, read-all, badge, dashboards | ☐ | |
+| 4. Inbox: care threads in list, counts, read-all, badge, dashboards | ✅ | `32e6cc6` |
 | 5. Event `care_log_conversation.comment_added`, consumer, in-app read on open | ☐ | |
 | 6. Preferences (`careLogConversation`) | ☐ | |
 | 7. Seed | ☐ | |

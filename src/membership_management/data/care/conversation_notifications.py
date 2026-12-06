@@ -1,6 +1,6 @@
 """Care log conversations' side of the comment notifications (care-sharing spec, Part 2, rules 25-29): the
-event a new comment writes and, further down, the consumer that turns it into notification requests.
-Hands its requests to `notifications/`; never reads channel preferences."""
+event a new comment writes (the consumer that turns it into notification requests is
+`conversation_consumer.py`)."""
 
 from datetime import timedelta
 

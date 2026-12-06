@@ -16,6 +16,8 @@ from typing import Any, cast
 from sqlalchemy import Table, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from membership_management.data.care import conversation_consumer as care_conversations
+from membership_management.data.care import conversation_notifications as care_conversation_events
 from membership_management.data.care import share_notifications as care_sharing
 from membership_management.data.claiming import (
     Claimed,
@@ -87,6 +89,12 @@ _KNOWN = {
         process=lambda s, e, ctx: reminders.process_report_reminder(
             s, e, ctx.perms, ctx.possible_watchers
         ),
+    ),
+    care_conversation_events.COMMENT_ADDED: _Consumer(
+        schema_version=1,
+        needs_watchers=False,
+        candidates=care_conversations.candidate_user_ids,
+        process=lambda s, e, ctx: care_conversations.process_comment_added(s, e, ctx.perms),
     ),
     care_sharing.CARE_LOG_SHARED: _Consumer(
         schema_version=1,
