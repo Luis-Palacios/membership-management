@@ -67,7 +67,7 @@ Rules 16–29 and *Contracts → membership-management → Part 2* of `../docs/s
 | 9. Review: a share's message comment doesn't notify the share's recipients (`fromShare`) | ✅ | `a9d7906` |
 | 10. Review: care threads filtered by a group only for callers who reach it (care rule 52) | ✅ | `6a28663` |
 | 11. Review: `shareMessage` on create, complete and queued entries (rule 22), migration `b3c1d7e9a2f4` | ✅ | `0b59cc9` |
-| 12. PR #91 bot review: unlinked readers get the API's scopes in the consumer, `canComment` needs `careLog: view` too, the inbox skips a thread deleted mid-page | ✅ | *(this commit)* |
+| 12. PR #91 bot review: unlinked readers get the API's scopes in the consumer, `canComment` needs `careLog: view` too, the inbox skips a thread deleted mid-page | ✅ | `bd48e96` |
 
 ## Plan per stage
 
