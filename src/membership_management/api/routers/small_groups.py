@@ -35,6 +35,7 @@ from membership_management.api.schemas.small_groups import (
     SmallGroupMemberAddSchema,
     SmallGroupMemberRoleSchema,
     SmallGroupMemberSchema,
+    SmallGroupRosterOrderSchema,
     SmallGroupSummarySchema,
     SmallGroupUpdateSchema,
 )
@@ -62,6 +63,7 @@ from membership_management.data.small_groups.services import (
     MemberNotFoundError,
     MembershipOverlapError,
     NotGuestGroupError,
+    RosterChangedError,
     SmallGroupAlreadyClosedError,
     SmallGroupClosedError,
     add_guest_to_group,
@@ -77,6 +79,7 @@ from membership_management.data.small_groups.services import (
     remove_guest_from_group,
     remove_small_group_member,
     set_small_group_leader,
+    set_small_group_roster_order,
     update_small_group,
 )
 from membership_management.data.small_groups.watch_services import set_watching
@@ -262,6 +265,31 @@ def patch_small_group(
         small_group = update_small_group(db, small_group, changes)
     except SmallGroupClosedError as exc:
         raise HTTPException(status_code=409, detail="This small group is closed.") from exc
+    return _detail(db, small_group)
+
+
+@router.put(
+    "/{small_group_id}/roster-order",
+    name="update_small_group_roster_order",
+    description="Replace the custom display and report order of a small group's active people",
+    dependencies=[
+        Depends(require_permission("smallGroups", "update")),
+        Depends(rate_limit("30/minute", scope="update_small_group_roster_order")),
+    ],
+)
+def put_small_group_roster_order(
+    small_group_id: int,
+    body: SmallGroupRosterOrderSchema,
+    db: MembersSessionDep,
+    scope: SmallGroupScopeDep,
+) -> SmallGroupDetailSchema:
+    small_group = _get_or_404(db, small_group_id, scope)
+    try:
+        set_small_group_roster_order(db, small_group, [(p.type, p.id) for p in body.people])
+    except SmallGroupClosedError as exc:
+        raise HTTPException(status_code=409, detail="This small group is closed.") from exc
+    except RosterChangedError as exc:
+        raise CodedHTTPError(409, "The group's people changed.", "roster_changed") from exc
     return _detail(db, small_group)
 
 

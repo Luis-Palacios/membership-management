@@ -127,3 +127,12 @@ class SmallGroupLeaveSchema(CamelModel):
     left_reason: Literal[LeftReason.STOPPED_COMING, LeftReason.OTHER] | None = None
     # Defaults to today; never before they joined or before a report that already has their row.
     left_at: date | None = None
+
+
+class RosterPersonRefSchema(CamelModel):
+    type: Literal["member", "guest"]
+    id: int
+
+
+class SmallGroupRosterOrderSchema(CamelModel):
+    people: list[RosterPersonRefSchema]

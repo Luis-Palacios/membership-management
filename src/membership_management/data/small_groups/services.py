@@ -33,6 +33,7 @@ from membership_management.data.small_groups.models import (
     SmallGroupReportItem,
     SmallGroupReportItemPerson,
     SmallGroupRole,
+    SmallGroupRosterPosition,
 )
 from membership_management.data.small_groups.queries import (
     active_guest_period_query,
@@ -157,6 +158,10 @@ class SmallGroupAlreadyClosedError(Exception):
 
 class SmallGroupClosedError(Exception):
     """The group is closed, so its memberships can't change."""
+
+
+class RosterChangedError(Exception):
+    """The submitted roster does not match the group's active people."""
 
 
 class MemberNotFoundError(Exception):
@@ -1582,6 +1587,53 @@ def update_small_group(session: Session, small_group: SmallGroup, changes: dict[
 def group_draft_count(session: Session, small_group_id: int) -> int:
     """How many drafts closing the group would discard."""
     return session.scalar(group_drafts_count_query(small_group_id)) or 0
+
+
+def set_small_group_roster_order(
+    session: Session, small_group: SmallGroup, people: Sequence[PersonKey]
+) -> None:
+    """Replace `small_group`'s custom roster positions in one transaction (group-member-order spec)."""
+    session.refresh(small_group, with_for_update=True)
+    if small_group.closed_at is not None:
+        session.rollback()
+        raise SmallGroupClosedError
+    member_ids = session.scalars(
+        select(SmallGroupMember.member_id).where(
+            SmallGroupMember.small_group_id == small_group.id,
+            SmallGroupMember.member_id.is_not(None),
+            SmallGroupMember.left_at.is_(None),
+        )
+    ).all()
+    guest_ids = (
+        session.scalars(
+            select(SmallGroupMember.guest_id).where(
+                SmallGroupMember.small_group_id == small_group.id,
+                SmallGroupMember.guest_id.is_not(None),
+                SmallGroupMember.left_at.is_(None),
+            )
+        ).all()
+        if small_group.audience == GroupAudience.GUESTS
+        else []
+    )
+    active: set[PersonKey] = {("member", mid) for mid in member_ids if mid is not None} | {
+        ("guest", gid) for gid in guest_ids if gid is not None
+    }
+    if len(people) != len(set(people)) or set(people) != active:
+        session.rollback()
+        raise RosterChangedError
+    session.execute(
+        delete(SmallGroupRosterPosition).where(SmallGroupRosterPosition.small_group_id == small_group.id)
+    )
+    for position, (person_type, person_id) in enumerate(people):
+        session.add(
+            SmallGroupRosterPosition(
+                small_group_id=small_group.id,
+                member_id=person_id if person_type == "member" else None,
+                guest_id=person_id if person_type == "guest" else None,
+                position=position,
+            )
+        )
+    session.commit()
 
 
 def close_small_group(session: Session, small_group: SmallGroup, closed_at: date) -> ClosedGroup:
