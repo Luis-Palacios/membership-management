@@ -666,3 +666,45 @@ class TestCareConversationNotifications(_ConversationDbBase):
         with patch.object(notification_settings, "care_log_conversation_notifications_enabled", False):
             self.comment()
         self.assertEqual([], self.events())
+
+
+class TestCareConversationPreferences(_ConversationDbBase):
+    def test_the_switch_exists_for_everyone_with_care_log_view(self) -> None:
+        with (
+            patch.object(notification_settings, "care_log_conversation_notifications_enabled", True),
+            patch.object(notification_settings, "push_notifications_enabled", True),
+        ):
+            prefs = self.client.get("/me/notification-preferences").json()
+            self.assertTrue(prefs["email"]["careLogConversation"])
+            self.assertTrue(prefs["push"]["careLogConversation"])
+            self.assertTrue(prefs["available"]["careLogConversation"])
+            self.assertTrue(prefs["availablePush"]["careLogConversation"])
+            # Not an elder-only switch (unlike the share's): a plain `careLog: view` caller has it too.
+            self.as_(self.bob, READ_ONLY)
+            prefs = self.client.get("/me/notification-preferences").json()
+            self.assertTrue(prefs["available"]["careLogConversation"])
+            # Without `careLog: view` there is nothing to be told about.
+            self.as_(self.bob, {"smallGroupReports": ["view"]})
+            prefs = self.client.get("/me/notification-preferences").json()
+            self.assertFalse(prefs["available"]["careLogConversation"])
+            self.assertFalse(prefs["availablePush"]["careLogConversation"])
+
+    def test_the_flags_gate_availability(self) -> None:
+        with (
+            patch.object(notification_settings, "care_log_conversation_notifications_enabled", False),
+            patch.object(notification_settings, "push_notifications_enabled", True),
+        ):
+            prefs = self.client.get("/me/notification-preferences").json()
+            self.assertFalse(prefs["available"]["careLogConversation"])
+            self.assertFalse(prefs["availablePush"]["careLogConversation"])
+
+    def test_the_switch_can_be_changed(self) -> None:
+        updated = self.client.put(
+            "/me/notification-preferences",
+            json={"email": {"careLogConversation": False}, "push": {"careLogConversation": False}},
+        ).json()
+        self.assertFalse(updated["email"]["careLogConversation"])
+        self.assertFalse(updated["push"]["careLogConversation"])
+        self.assertTrue(updated["email"]["careLogShare"])  # the others keep their value
+        bad = self.client.put("/me/notification-preferences", json={"email": {"careLogConversation": None}})
+        self.assertEqual(422, bad.status_code)

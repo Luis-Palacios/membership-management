@@ -31,6 +31,9 @@ from membership_management.api.schemas.notifications import (
     WatchedGroupSchema,
     WatchedGroupsSchema,
 )
+from membership_management.data.care.conversation_notifications import (
+    CATEGORY as CARE_LOG_CONVERSATION_CATEGORY,
+)
 from membership_management.data.care.share_notifications import (
     CATEGORY as CARE_LOG_SHARE_CATEGORY,
 )
@@ -106,6 +109,7 @@ _KIND_CATEGORIES = {
     "report_submitted": SUBMITTED_CATEGORY,
     "report_reminder": REMINDER_CATEGORY,
     "care_log_share": CARE_LOG_SHARE_CATEGORY,
+    "care_log_conversation": CARE_LOG_CONVERSATION_CATEGORY,
 }
 
 
@@ -113,6 +117,8 @@ def _preferences(db: MembersSessionDep, claims: AuthClaims) -> NotificationPrefe
     s = notification_settings
     user_id = claims.sub
     is_elder = has_permission(claims, "careLog", "all")
+    # Care-sharing rule 28: everyone who can read an entry's conversation (`careLog: view`).
+    can_view_care = has_permission(claims, "careLog", "view")
     return NotificationPreferencesSchema(
         email=EmailSwitchesSchema(
             **{key: is_enabled(db, user_id, category, "email") for key, category in _KIND_CATEGORIES.items()}
@@ -122,6 +128,7 @@ def _preferences(db: MembersSessionDep, claims: AuthClaims) -> NotificationPrefe
             report_submitted=s.report_submitted_emails_enabled,
             report_reminder=s.report_reminder_emails_enabled,
             care_log_share=s.care_log_share_notifications_enabled and is_elder,
+            care_log_conversation=s.care_log_conversation_notifications_enabled and can_view_care,
         ),
         push=PushSwitchesSchema(
             **{key: is_enabled(db, user_id, category, "push") for key, category in _KIND_CATEGORIES.items()}
@@ -132,6 +139,8 @@ def _preferences(db: MembersSessionDep, claims: AuthClaims) -> NotificationPrefe
             report_submitted=s.push_enabled_for(s.report_submitted_emails_enabled),
             report_reminder=s.push_enabled_for(s.report_reminder_emails_enabled),
             care_log_share=s.push_enabled_for(s.care_log_share_notifications_enabled) and is_elder,
+            care_log_conversation=s.push_enabled_for(s.care_log_conversation_notifications_enabled)
+            and can_view_care,
         ),
     )
 

@@ -19,6 +19,8 @@ class EmailSwitchesSchema(CamelModel):
     report_reminder: bool
     # "Care shared with the elders": a care log entry shared with the elders (category care_log_share).
     care_log_share: bool
+    # "Care conversations": comments on a care log entry's conversation (category care_log_conversation).
+    care_log_conversation: bool
 
 
 class PushSwitchesSchema(EmailSwitchesSchema):
@@ -50,9 +52,15 @@ class EmailSwitchesUpdateSchema(CamelModel):
     report_submitted: bool | SkipJsonSchema[None] = None
     report_reminder: bool | SkipJsonSchema[None] = None
     care_log_share: bool | SkipJsonSchema[None] = None
+    care_log_conversation: bool | SkipJsonSchema[None] = None
 
     @field_validator(
-        "report_conversation", "report_submitted", "report_reminder", "care_log_share", mode="after"
+        "report_conversation",
+        "report_submitted",
+        "report_reminder",
+        "care_log_share",
+        "care_log_conversation",
+        mode="after",
     )
     @classmethod
     def not_null(cls, value: bool | None) -> bool:
