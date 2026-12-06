@@ -10,6 +10,17 @@ from membership_management.data.care.models.care_case_owner import CareCaseOwner
 from membership_management.data.care.models.care_case_person import CareCasePerson
 from membership_management.data.care.models.care_case_read import CareCaseRead
 from membership_management.data.care.models.care_case_revision import CareCaseRevision
+from membership_management.data.care.models.care_log_conversation import CareLogConversation
+from membership_management.data.care.models.care_log_conversation_comment import (
+    CareLogConversationComment,
+)
+from membership_management.data.care.models.care_log_conversation_comment_revision import (
+    CareLogConversationCommentRevision,
+)
+from membership_management.data.care.models.care_log_conversation_notify_state import (
+    CareLogConversationNotifyState,
+)
+from membership_management.data.care.models.care_log_conversation_read import CareLogConversationRead
 from membership_management.data.care.models.care_log_entry import (
     PLANNABLE_KINDS,
     CareLogEntry,
@@ -40,6 +51,11 @@ __all__ = [
     "CareCaseRead",
     "CareCaseRevision",
     "CareEventKind",
+    "CareLogConversation",
+    "CareLogConversationComment",
+    "CareLogConversationCommentRevision",
+    "CareLogConversationNotifyState",
+    "CareLogConversationRead",
     "CareLogEntry",
     "CareLogEntryNote",
     "CareLogEntryNoteRevision",
