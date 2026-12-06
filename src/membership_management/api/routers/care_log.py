@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, status
 
+from membership_management.api.access import comment_side
 from membership_management.api.care_access import CareContext, CareContextDep
 from membership_management.api.care_log import (
     ensure_sharing_enabled,
@@ -30,6 +31,7 @@ from membership_management.api.schemas.care_log import (
     CareLogCreateSchema,
     CareLogEntrySchema,
     CareLogNoteBodySchema,
+    CareLogShareBodySchema,
     CareLogShareSchema,
     CareLogUpdateSchema,
     CarePersonRefSchema,
@@ -44,6 +46,7 @@ from membership_management.data.care.case_services import (
     care_can_open,
     create_entry_in_care,
 )
+from membership_management.data.care.conversation_services import InsideCareError
 from membership_management.data.care.models import (
     CareLogEntry,
     CareLogKind,
@@ -150,6 +153,10 @@ def _http_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=404, detail="Note not found.")
     if isinstance(exc, AlreadySharedError):
         return CodedHTTPError(409, "This entry has already been shared with the elders.", "already_shared")
+    if isinstance(exc, InsideCareError):
+        return CodedHTTPError(
+            409, "An entry inside a care has no conversation: use the care's stream.", "inside_care"
+        )
     if isinstance(exc, NotOnEntryError):
         return CodedHTTPError(
             403, "Only the author or someone who took part can share this entry.", "not_on_entry"
@@ -639,7 +646,10 @@ def delete_note_route(entry_id: int, note_id: int, db: MembersSessionDep, ctx: C
 @router.post(
     "/{entry_id}/share",
     name="share_care_log_entry",
-    description="Share a done care log entry with the elders (once per entry, author or participant)",
+    description=(
+        "Share a done care log entry with the elders (once per entry, author or participant);"
+        " an optional message becomes the conversation's first comment"
+    ),
     status_code=status.HTTP_201_CREATED,
     dependencies=[_can_create],
 )
@@ -649,16 +659,34 @@ def post_share(
     ctx: CareContextDep,
     member: CurrentMemberDep,
     background_tasks: BackgroundTasks,
+    body: CareLogShareBodySchema | None = None,
 ) -> CareLogShareSchema:
     ensure_sharing_enabled()
     entry = _entry_or_404(db, entry_id, ctx)
     if member is None:
         raise CodedHTTPError(409, "Link your account to a member to share care.", "link_member")
+    # Care-sharing rule 22: a message becomes the thread's first comment, in the share's transaction.
+    message = (body.message if body is not None else None) or None
     try:
-        share, event_id = share_entry(db, entry, user_id=ctx.claims.sub, member_id=member.id)
-    except (CareLogInvalidError, AlreadySharedError, NotOnEntryError, EntryGoneError) as exc:
+        share, event_id, comment_event_id = share_entry(
+            db,
+            entry,
+            user_id=ctx.claims.sub,
+            member_id=member.id,
+            message=message,
+            side=comment_side(ctx.claims),
+        )
+    except (
+        CareLogInvalidError,
+        AlreadySharedError,
+        NotOnEntryError,
+        EntryGoneError,
+        InsideCareError,
+    ) as exc:
         raise _http_error(exc) from exc
     background_tasks.add_task(run_fast_path, event_id)
+    if comment_event_id is not None:
+        background_tasks.add_task(run_fast_path, comment_event_id)
     return share_schema(share, caller_user_id=ctx.claims.sub)
 
 

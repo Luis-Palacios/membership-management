@@ -1,0 +1,301 @@
+"""Care log conversations (care-sharing spec, Part 2): the thread on a done entry, through the routes."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+from unittest.mock import patch
+
+from care_db_support import CareDbTestCase
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from membership_management.api.dependencies import get_members_db
+from membership_management.api.jwt_auth import AuthClaims, get_current_claims
+from membership_management.api.main import app
+from membership_management.data.care.case_services import CareConflictError, add_entry_link
+from membership_management.data.care.models import (
+    CareLogConversation,
+    CareLogConversationComment,
+    CareLogConversationCommentRevision,
+    CareLogConversationRead,
+    CareLogStatus,
+)
+from membership_management.data.outbox.models import OutboxEvent
+from membership_management.notifications.config import notification_settings
+
+if TYPE_CHECKING:
+    from membership_management.data.members.models import Member
+
+WRITE = {"careLog": ["view", "create"]}
+ELDER = {"careLog": ["view", "create", "all"], "smallGroups": ["view", "all"]}
+READ_ONLY = {"careLog": ["view"]}
+
+
+def _claims(member: Member, perms: dict[str, list[str]] | None = None) -> AuthClaims:
+    return AuthClaims(sub=member.user_id or "", role="user", perms=WRITE if perms is None else perms)
+
+
+class _ConversationDbBase(CareDbTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.alice = self.member("Alice Author", "user-alice")
+        self.bob = self.member("Bob Participant", "user-bob")
+        self.carol = self.member("Carol Person", "user-carol")
+        self.erin = self.member("Erin Elder", "user-erin")
+        self.entry_done = self.entry(self.alice, [self.carol], participants=[self.bob])
+        self.claims = _claims(self.alice)
+        app.dependency_overrides[get_members_db] = lambda: self.db
+        app.dependency_overrides[get_current_claims] = lambda: self.claims
+        self.client = TestClient(app)
+
+    def tearDown(self) -> None:
+        app.dependency_overrides.clear()
+        super().tearDown()
+
+    def as_(self, member: Member, perms: dict[str, list[str]] | None = None) -> None:
+        self.claims = _claims(member, perms)
+
+    def comment(self, entry_id: int | None = None, body: str = "Hello") -> dict:
+        r = self.client.post(
+            f"/care-log/{entry_id or self.entry_done.id}/conversation/comments", json={"body": body}
+        )
+        self.assertEqual(201, r.status_code, r.text)
+        return r.json()
+
+
+class TestCareConversationThread(_ConversationDbBase):
+    def test_no_thread_until_a_comment_and_the_entry_says_so(self) -> None:
+        r = self.client.get(f"/care-log/{self.entry_done.id}/conversation")
+        self.assertEqual((404, "no_conversation"), (r.status_code, r.json()["code"]))
+        entry = self.client.get(f"/care-log/{self.entry_done.id}").json()
+        self.assertIsNone(entry["conversation"])
+        self.assertTrue(entry["canComment"])
+
+    def test_comment_creates_the_thread_and_reads_back(self) -> None:
+        thread = self.comment(body="  First  ")
+        self.assertEqual({"type": "careLog", "careLogEntryId": self.entry_done.id}, thread["anchor"])
+        self.assertIsNone(thread["person"])
+        self.assertEqual("open", thread["status"])
+        self.assertEqual(["First"], [c["body"] for c in thread["comments"]])
+        self.assertEqual("leaders", thread["comments"][0]["author"]["side"])
+        self.assertTrue(thread["comments"][0]["mine"])
+        got = self.client.get(f"/care-log/{self.entry_done.id}/conversation")
+        self.assertEqual(200, got.status_code)
+        self.assertEqual(thread["id"], got.json()["id"])
+        entry = self.client.get(f"/care-log/{self.entry_done.id}").json()
+        self.assertEqual(
+            {
+                "id": thread["id"],
+                "status": "open",
+                "commentCount": 1,
+                "unread": False,
+                "needsMyReply": False,
+            },
+            entry["conversation"],
+        )
+
+    def test_the_other_side_has_unread_and_needs_a_reply(self) -> None:
+        self.comment()
+        self.as_(self.erin, ELDER)
+        entry = self.client.get(f"/care-log/{self.entry_done.id}").json()
+        self.assertTrue(entry["conversation"]["unread"])
+        self.assertTrue(entry["conversation"]["needsMyReply"])
+        thread = self.client.get(f"/care-log/{self.entry_done.id}/conversation").json()
+        self.assertEqual(thread["comments"][0]["id"], thread["firstUnreadCommentId"])
+        self.assertEqual(204, self.client.post(f"/care-log-conversations/{thread['id']}/read").status_code)
+        entry = self.client.get(f"/care-log/{self.entry_done.id}").json()
+        self.assertFalse(entry["conversation"]["unread"])
+        self.assertTrue(entry["conversation"]["needsMyReply"])
+
+    def test_elder_comment_is_on_the_elders_side_and_a_comment_reopens(self) -> None:
+        first = self.comment()
+        self.assertEqual(
+            200,
+            self.client.post(
+                f"/care-log-conversations/{first['id']}/resolve",
+                json={"lastCommentId": first["comments"][-1]["id"]},
+            ).status_code,
+        )
+        self.as_(self.erin, ELDER)
+        # Erin is an elder who sees every entry; her comment reopens the resolved thread.
+        thread = self.comment()
+        self.assertEqual("open", thread["status"])
+        self.assertEqual("elders", thread["comments"][-1]["author"]["side"])
+        self.assertIsNone(thread["resolvedAt"])
+
+    def test_errors(self) -> None:
+        planned = self.entry(self.alice, [self.carol], status=CareLogStatus.PLANNED)
+        r = self.client.post(f"/care-log/{planned.id}/conversation/comments", json={"body": "x"})
+        self.assertEqual((422, "not_done"), (r.status_code, r.json()["code"]))
+
+        care = self.care(self.alice, [self.carol])
+        inside = self.care_entry(care, self.alice, about=[self.carol])
+        r = self.client.post(f"/care-log/{inside.id}/conversation/comments", json={"body": "x"})
+        self.assertEqual((409, "inside_care"), (r.status_code, r.json()["code"]))
+
+        # Outside the audience: Carol is the person it is about.
+        self.as_(self.carol)
+        r = self.client.post(f"/care-log/{self.entry_done.id}/conversation/comments", json={"body": "x"})
+        self.assertEqual(404, r.status_code)
+        self.assertEqual(404, self.client.get(f"/care-log/{self.entry_done.id}/conversation").status_code)
+
+        # Not linked to a member.
+        self.claims = AuthClaims(sub="user-nobody", role="user", perms=ELDER)
+        r = self.client.post(f"/care-log/{self.entry_done.id}/conversation/comments", json={"body": "x"})
+        self.assertEqual((409, "link_member"), (r.status_code, r.json()["code"]))
+
+        # Reading only: no `careLog: create`.
+        self.as_(self.bob, READ_ONLY)
+        r = self.client.post(f"/care-log/{self.entry_done.id}/conversation/comments", json={"body": "x"})
+        self.assertEqual(403, r.status_code)
+
+        # Body rules.
+        self.as_(self.alice)
+        for body in ("", "   ", "x" * 4001):
+            r = self.client.post(f"/care-log/{self.entry_done.id}/conversation/comments", json={"body": body})
+            self.assertEqual(422, r.status_code)
+
+    def test_edit_and_delete_own_comment_only(self) -> None:
+        thread = self.comment(body="Original")
+        comment_id = thread["comments"][0]["id"]
+        self.as_(self.bob)
+        self.assertEqual(
+            403,
+            self.client.patch(
+                f"/care-log-conversation-comments/{comment_id}", json={"body": "x"}
+            ).status_code,
+        )
+        self.assertEqual(403, self.client.delete(f"/care-log-conversation-comments/{comment_id}").status_code)
+        self.as_(self.alice)
+        edited = self.client.patch(f"/care-log-conversation-comments/{comment_id}", json={"body": "Edited"})
+        self.assertEqual("Edited", edited.json()["comments"][0]["body"])
+        self.assertIsNotNone(edited.json()["comments"][0]["editedAt"])
+        revisions = self.db.scalars(select(CareLogConversationCommentRevision)).all()
+        self.assertEqual(["Original"], [r.body for r in revisions])
+        deleted = self.client.delete(f"/care-log-conversation-comments/{comment_id}").json()
+        self.assertTrue(deleted["comments"][0]["deleted"])
+        self.assertIsNone(deleted["comments"][0]["body"])
+        again = self.client.patch(f"/care-log-conversation-comments/{comment_id}", json={"body": "Back"})
+        self.assertEqual(409, again.status_code)
+        # Idempotent delete.
+        self.assertEqual(200, self.client.delete(f"/care-log-conversation-comments/{comment_id}").status_code)
+
+    def test_resolve_stale_and_reopen(self) -> None:
+        thread = self.comment()
+        stale = self.client.post(
+            f"/care-log-conversations/{thread['id']}/resolve", json={"lastCommentId": None}
+        )
+        self.assertEqual(409, stale.status_code)
+        self.assertEqual(thread["id"], stale.json()["conversation"]["id"])
+        last = thread["comments"][-1]["id"]
+        self.as_(self.bob)
+        resolved = self.client.post(
+            f"/care-log-conversations/{thread['id']}/resolve", json={"lastCommentId": last}
+        ).json()
+        self.assertEqual("resolved", resolved["status"])
+        self.assertEqual(self.bob.id, resolved["resolvedBy"]["memberId"])
+        self.assertEqual(
+            "open", self.client.post(f"/care-log-conversations/{thread['id']}/reopen").json()["status"]
+        )
+
+    def test_deleted_entry_hides_the_thread(self) -> None:
+        thread = self.comment()
+        comment_id = thread["comments"][0]["id"]
+        self.entry_done.deleted_at = self.db.scalar(select(CareLogConversation.created_at))
+        self.db.flush()
+        self.assertEqual(404, self.client.get(f"/care-log/{self.entry_done.id}/conversation").status_code)
+        self.assertEqual(404, self.client.post(f"/care-log-conversations/{thread['id']}/read").status_code)
+        self.assertEqual(
+            404,
+            self.client.patch(
+                f"/care-log-conversation-comments/{comment_id}", json={"body": "x"}
+            ).status_code,
+        )
+
+    def test_notifications_off_writes_no_event_and_on_writes_one(self) -> None:
+        with patch.object(notification_settings, "care_log_conversation_notifications_enabled", False):
+            self.comment()
+        self.assertEqual(0, len(self.db.scalars(select(OutboxEvent)).all()))
+        with (
+            patch.object(notification_settings, "care_log_conversation_notifications_enabled", True),
+            patch("membership_management.api.routers.care_log_conversations.run_fast_path") as fast,
+        ):
+            self.comment(body="Second")
+        events = self.db.scalars(select(OutboxEvent)).all()
+        self.assertEqual(["care_log_conversation.comment_added"], [e.event_type for e in events])
+        self.assertFalse(events[0].payload["startsThread"])
+        fast.assert_called_once()
+
+    def test_reads_are_per_person(self) -> None:
+        thread = self.comment()
+        reads = self.db.scalars(select(CareLogConversationRead)).all()
+        self.assertEqual(["user-alice"], [r.user_id for r in reads])
+        self.assertEqual(thread["id"], reads[0].conversation_id)
+
+
+class TestCareConversationMovesAndShares(_ConversationDbBase):
+    def test_an_entry_with_a_thread_cannot_move_into_a_care(self) -> None:
+        self.comment()
+        care = self.care(self.alice, [self.carol])
+        viewer = self.viewer(self.alice, sees_all=True, care_all=True)
+        with self.assertRaises(CareConflictError) as caught:
+            add_entry_link(
+                self.db, viewer, care.id, self.entry_done.id, user_id="user-alice", member_id=self.alice.id
+            )
+        self.assertEqual("has_conversation", caught.exception.code)
+
+    def test_an_entry_without_a_thread_still_moves(self) -> None:
+        care = self.care(self.alice, [self.carol])
+        viewer = self.viewer(self.alice, sees_all=True, care_all=True)
+        add_entry_link(
+            self.db, viewer, care.id, self.entry_done.id, user_id="user-alice", member_id=self.alice.id
+        )
+        self.db.refresh(self.entry_done)
+        self.assertEqual(care.id, self.entry_done.care_case_id)
+
+    def test_share_with_a_message_starts_the_thread(self) -> None:
+        with (
+            patch.object(notification_settings, "care_log_share_notifications_enabled", True),
+            patch("membership_management.api.routers.care_log.run_fast_path"),
+        ):
+            r = self.client.post(f"/care-log/{self.entry_done.id}/share", json={"message": "  Please pray  "})
+        self.assertEqual(201, r.status_code, r.text)
+        comments = self.db.scalars(select(CareLogConversationComment)).all()
+        self.assertEqual(["Please pray"], [c.body for c in comments])
+        self.assertEqual("leaders", comments[0].side)
+        self.assertEqual("user-alice", comments[0].author_user_id)
+
+    def test_elder_sharing_with_a_message_writes_on_the_elders_side(self) -> None:
+        entry = self.entry(self.erin, [self.carol])
+        self.as_(self.erin, ELDER)
+        with (
+            patch.object(notification_settings, "care_log_share_notifications_enabled", True),
+            patch("membership_management.api.routers.care_log.run_fast_path"),
+        ):
+            r = self.client.post(f"/care-log/{entry.id}/share", json={"message": "FYI"})
+        self.assertEqual(201, r.status_code, r.text)
+        self.assertEqual(["elders"], [c.side for c in self.db.scalars(select(CareLogConversationComment))])
+
+    def test_share_without_or_with_a_blank_message_starts_no_thread(self) -> None:
+        with (
+            patch.object(notification_settings, "care_log_share_notifications_enabled", True),
+            patch("membership_management.api.routers.care_log.run_fast_path"),
+        ):
+            self.assertEqual(201, self.client.post(f"/care-log/{self.entry_done.id}/share").status_code)
+            other = self.entry(self.alice, [self.carol])
+            r = self.client.post(f"/care-log/{other.id}/share", json={"message": "   "})
+            self.assertEqual(201, r.status_code)
+            too_long = self.entry(self.alice, [self.carol])
+            r = self.client.post(f"/care-log/{too_long.id}/share", json={"message": "x" * 4001})
+            self.assertEqual(422, r.status_code)
+        self.assertEqual(0, len(self.db.scalars(select(CareLogConversation)).all()))
+
+    def test_share_message_on_an_entry_in_a_care_is_refused(self) -> None:
+        care = self.care(self.alice, [self.carol])
+        inside = self.care_entry(care, self.alice, about=[self.carol])
+        with (
+            patch.object(notification_settings, "care_log_share_notifications_enabled", True),
+            patch("membership_management.api.routers.care_log.run_fast_path"),
+        ):
+            r = self.client.post(f"/care-log/{inside.id}/share", json={"message": "FYI"})
+        self.assertEqual((409, "inside_care"), (r.status_code, r.json()["code"]))

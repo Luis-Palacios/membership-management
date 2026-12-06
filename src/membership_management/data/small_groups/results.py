@@ -588,6 +588,8 @@ class ConversationThread(NamedTuple):
     # First comment by someone else after the caller's last_read_at; None if none.
     first_unread_comment_id: int | None
     comments: list[ConversationComment]
+    # Care-sharing Part 2: set for a care log entry's thread (then every anchor above is empty).
+    care_log_entry_id: int | None = None
 
 
 class InboxGroup(NamedTuple):

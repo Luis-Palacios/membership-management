@@ -34,6 +34,13 @@ class SectionAnchorSchema(CamelModel):
     key: ReportSection
 
 
+class CareLogAnchorSchema(CamelModel):
+    """A thread about a care log entry (care-sharing Part 2): the entry's own conversation."""
+
+    type: Literal["careLog"] = "careLog"
+    care_log_entry_id: int
+
+
 def _anchor_kind(value: object) -> str:
     """Discriminator: `type` can't tell a member's attendance anchor from a guest's, so look at the id."""
     if isinstance(value, dict):
@@ -42,6 +49,8 @@ def _anchor_kind(value: object) -> str:
         kind, has_guest = getattr(value, "type", None), hasattr(value, "guest_id")
     if kind == "section":
         return "section"
+    if kind == "careLog":
+        return "careLog"
     return "guest" if has_guest else "member"
 
 
@@ -49,7 +58,8 @@ def _anchor_kind(value: object) -> str:
 ConversationAnchorSchema = Annotated[
     Annotated[AttendanceAnchorSchema, Tag("member")]
     | Annotated[GuestAttendanceAnchorSchema, Tag("guest")]
-    | Annotated[SectionAnchorSchema, Tag("section")],
+    | Annotated[SectionAnchorSchema, Tag("section")]
+    | Annotated[CareLogAnchorSchema, Tag("careLog")],
     Discriminator(_anchor_kind),
 ]
 

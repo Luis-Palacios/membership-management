@@ -12,6 +12,8 @@ from membership_management.data.care.access_rules import (
     participant_gains,
     participant_needs_scope,
 )
+from membership_management.data.care.conversation_services import InsideCareError, write_comment
+from membership_management.data.care.errors import CareLogInvalidError, EntryGoneError
 from membership_management.data.care.models import (
     PLANNABLE_KINDS,
     CareCase,
@@ -57,6 +59,7 @@ from membership_management.data.members.models import Member
 from membership_management.data.query_helpers import all_as
 from membership_management.data.small_groups.access_rules import Perms, holds, small_group_scope_for
 from membership_management.data.small_groups.models import (
+    ConversationSide,
     ReportSection,
     SmallGroupReportAttendance,
 )
@@ -90,15 +93,6 @@ COMING_UP_DAYS = 7
 MAX_RANGE_DAYS = 62
 
 
-class CareLogInvalidError(Exception):
-    """A field is wrong: `code` is the name staff-app tells apart, `message` the 422 `detail`."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
-
-
 class PersonNotFoundError(Exception):
     """Someone the entry is about doesn't exist or is outside the caller's scope: a 404, as for other
     scoped lookups."""
@@ -106,10 +100,6 @@ class PersonNotFoundError(Exception):
 
 class SourceNotFoundError(Exception):
     """The report row, item or thread an entry is logged from doesn't exist."""
-
-
-class EntryGoneError(Exception):
-    """The entry was deleted while the caller was working on it: a 404."""
 
 
 class NotPlannedError(Exception):
@@ -1030,10 +1020,19 @@ def add_share(
 
 
 def share_entry(
-    session: Session, entry: CareLogEntry, *, user_id: str, member_id: int
-) -> tuple[CareLogEntryShare, int]:
+    session: Session,
+    entry: CareLogEntry,
+    *,
+    user_id: str,
+    member_id: int,
+    message: str | None = None,
+    side: ConversationSide = "leaders",
+) -> tuple[CareLogEntryShare, int, int | None]:
     """Rules 1-3: lock the entry, verify the caller is its author or a participant, that it is done,
-    and that it hasn't been shared yet, then write the share + outbox event and commit."""
+    and that it hasn't been shared yet, then write the share + outbox event and commit. With a `message`
+    (care-sharing rule 22) the thread's first comment is written in the same transaction, on `side`
+    (an entry inside a care has no thread: `InsideCareError`). Returns the share, its event's id and the
+    comment's event id (None when comment notifications are off or there is no message)."""
     _lock_entry(session, entry)
     if entry.author_user_id != user_id and not is_participant(entry, member_id):
         raise NotOnEntryError
@@ -1044,7 +1043,14 @@ def share_entry(
         is not None
     ):
         raise AlreadySharedError
+    if message is not None and entry.care_case_id is not None:
+        raise InsideCareError
     share, event_id = add_share(session, entry, user_id=user_id, member_id=member_id)
+    comment_event_id: int | None = None
+    if message is not None:
+        _, comment_event_id = write_comment(
+            session, entry.id, user_id=user_id, author_member_id=member_id, side=side, body=message
+        )
     session.commit()
     return (
         session.scalars(
@@ -1056,6 +1062,7 @@ def share_entry(
             )
         ).one(),
         event_id,
+        comment_event_id,
     )
 
 

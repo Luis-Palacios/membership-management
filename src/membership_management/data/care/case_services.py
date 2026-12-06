@@ -13,6 +13,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from membership_management.data.care.access_rules import CareLogViewer
+from membership_management.data.care.conversation_services import has_conversation
 from membership_management.data.care.models import (
     CareCase,
     CareCaseEvent,
@@ -906,6 +907,9 @@ def move_entry_in(
         raise CareNotFoundError
     if entry.care_case_id is not None:
         raise CareConflictError("in_care", "This entry is already inside a care.")
+    # Care-sharing rule 17: under the entry's lock, which a new thread takes too, so they can't both win.
+    if has_conversation(session, entry_id):
+        raise CareConflictError("has_conversation", "Entries with a conversation can't be moved into a care.")
     if not (viewer.sees_all or entry.author_user_id == user_id):
         raise CareForbiddenError("author", "Only the entry's author or an elder can move it into a care.")
     allowed = care_person_keys(session, care.id)
@@ -963,6 +967,8 @@ def move_preview(
         raise CareNotFoundError
     if entry.care_case_id is not None or entry.visibility is None:
         raise CareConflictError("in_care", "This entry is already inside a care.")
+    if has_conversation(session, entry_id):
+        raise CareConflictError("has_conversation", "Entries with a conversation can't be moved into a care.")
     before = entry.visibility.value
     rank_before = _AUDIENCE_RANK[before]
     rank_after = _AUDIENCE_RANK[after.value]

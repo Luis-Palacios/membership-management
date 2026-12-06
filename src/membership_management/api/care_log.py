@@ -7,13 +7,14 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from membership_management.api.access import viewable_people
+from membership_management.api.access import comment_side, viewable_people
 from membership_management.api.care_access import CareContext
 from membership_management.api.coded_errors import CodedHTTPError
 from membership_management.api.jwt_auth import has_permission
 from membership_management.api.schemas.care_log import (
     CareLogAuthorSchema,
     CareLogCareSchema,
+    CareLogConversationSchema,
     CareLogEntrySchema,
     CareLogNoteSchema,
     CareLogParticipantSchema,
@@ -25,6 +26,7 @@ from membership_management.api.schemas.care_log import (
     CareLogSourceSchema,
     MeetingModeValue,
 )
+from membership_management.data.care.conversation_services import summaries_for_entries
 from membership_management.data.care.models import (
     CareCase,
     CareLogEntry,
@@ -174,6 +176,12 @@ def entry_schemas(
     done_ids = [entry.id for entry in entries if entry.status == CareLogStatus.DONE]
     notes = notes_for_entries(db, done_ids)
     shares = shares_for_entries(db, done_ids)
+    # Care-sharing Part 2: the thread's row indicators, for those who may open it (`careLog: view`).
+    conversations = (
+        summaries_for_entries(db, done_ids, ctx.claims.sub, comment_side(ctx.claims))
+        if has_permission(ctx.claims, "careLog", "view")
+        else {}
+    )
     sharing_enabled = notification_settings.care_log_share_notifications_enabled
     member_id = ctx.member.id if ctx.member is not None else None
     # One query: the cares among these entries that the caller can open (rule 18).
@@ -196,6 +204,7 @@ def entry_schemas(
         ref = refs.get(entry.id)
         entry_notes = notes.get(entry.id, [])
         share_row = shares.get(entry.id)
+        conversation = conversations.get(entry.id)
         schemas.append(
             CareLogEntrySchema(
                 id=entry.id,
@@ -257,6 +266,21 @@ def entry_schemas(
                     and can_write
                     and member_id is not None
                     and (mine or is_participant(entry, member_id))
+                ),
+                conversation=CareLogConversationSchema(
+                    id=conversation.id,
+                    status=conversation.status,
+                    comment_count=conversation.comment_count,
+                    unread=conversation.unread,
+                    needs_my_reply=conversation.needs_my_reply,
+                )
+                if conversation is not None
+                else None,
+                can_comment=(
+                    can_write
+                    and entry.status == CareLogStatus.DONE
+                    and entry.care_case_id is None
+                    and member_id is not None
                 ),
             )
         )

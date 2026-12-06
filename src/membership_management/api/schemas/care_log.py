@@ -1,7 +1,7 @@
 from datetime import date, datetime, time
 from typing import Annotated, Literal
 
-from pydantic import Field, PlainSerializer
+from pydantic import Field, PlainSerializer, StringConstraints
 
 from membership_management.api.schemas.base import CamelModel
 from membership_management.api.schemas.person import PersonSchema
@@ -13,7 +13,7 @@ from membership_management.data.care.models import (
     CareLogVisibility,
     CareStatus,
 )
-from membership_management.data.small_groups.models import ReportSection
+from membership_management.data.small_groups.models import ConversationStatus, ReportSection
 
 # "12:30", not "12:30:00": the API sends and takes hours and minutes.
 ClockTime = Annotated[time, PlainSerializer(lambda value: value.strftime("%H:%M"), return_type=str)]
@@ -172,6 +172,24 @@ class CareLogShareSchema(CamelModel):
     recipients: list[CareLogShareRecipientSchema] | None
 
 
+class CareLogShareBodySchema(CamelModel):
+    """`POST /care-log/{id}/share` (care-sharing rule 22): an optional message to the elders, which becomes
+    the conversation's first comment. Trimmed; nothing left means no message."""
+
+    message: Annotated[str, StringConstraints(strip_whitespace=True, max_length=4000)] | None = None
+
+
+class CareLogConversationSchema(CamelModel):
+    """The entry's thread as the caller sees it (care-sharing rules 16-21): row indicators only; the
+    comments are `GET /care-log/{id}/conversation`."""
+
+    id: int
+    status: ConversationStatus
+    comment_count: int
+    unread: bool
+    needs_my_reply: bool
+
+
 class CareLogEntrySchema(CamelModel):
     id: int
     kind: CareLogKind
@@ -209,6 +227,11 @@ class CareLogEntrySchema(CamelModel):
     # True when sharing is enabled, the entry is done, not yet shared, and caller is author or participant
     # with `careLog: create` and a linked member.
     can_share: bool = False
+    # Care-sharing Part 2: the entry's thread, null until someone comments (and for a caller without
+    # `careLog: view`, who can't open it).
+    conversation: CareLogConversationSchema | None = None
+    # Done, outside a care, and the caller has `careLog: create` and a linked member.
+    can_comment: bool = False
 
 
 class CareLogCreatedSchema(CareLogEntrySchema):

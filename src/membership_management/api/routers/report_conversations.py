@@ -25,6 +25,7 @@ from membership_management.api.rate_limit import default_user_rate_limit, rate_l
 from membership_management.api.schemas.person import PersonSchema
 from membership_management.api.schemas.report_conversations import (
     AttendanceAnchorSchema,
+    CareLogAnchorSchema,
     CommentAuthorSchema,
     CommentBodySchema,
     ConversationBadgeSchema,
@@ -170,10 +171,12 @@ def _person(person: ConversationPerson | None) -> PersonSchema | None:
     return PersonSchema(type=person.type, id=person.id, name=person.name) if person is not None else None
 
 
-def _thread_schema(thread: ConversationThread) -> ConversationThreadSchema:
+def thread_schema(thread: ConversationThread) -> ConversationThreadSchema:
     return ConversationThreadSchema(
         id=thread.id,
-        anchor=_anchor(thread.member_id, thread.guest_id, thread.section),
+        anchor=CareLogAnchorSchema(care_log_entry_id=thread.care_log_entry_id)
+        if thread.care_log_entry_id is not None
+        else _anchor(thread.member_id, thread.guest_id, thread.section),
         person=_person(thread.person),
         status=thread.status,
         resolved_by=ConversationPersonSchema(
@@ -252,7 +255,7 @@ def _anchor_thread(
         conversation = get_report_anchor_conversation(db, report.id, anchor)
     except (MemberNotOnReportError, ConversationNotFoundError) as exc:
         raise _http_error(exc) from exc
-    return _thread_schema(build_thread(db, conversation, claims.sub))
+    return thread_schema(build_thread(db, conversation, claims.sub))
 
 
 def _add_anchor_comment(
@@ -284,7 +287,7 @@ def _add_anchor_comment(
     if event_id is not None:
         # Conversation emails, best-effort, after the response (Part 2, *Fast path*).
         background_tasks.add_task(run_fast_path, event_id)
-    return _thread_schema(build_thread(db, conversation, claims.sub))
+    return thread_schema(build_thread(db, conversation, claims.sub))
 
 
 # Declared before the `{member_id}` routes (`sections` isn't an int, but don't rely on that).
@@ -460,7 +463,7 @@ def patch_report_conversation_comment(
         conversation = edit_comment(db, comment, user_id=claims.sub, body=body.body)
     except (NotYourCommentError, CommentDeletedError) as exc:
         raise _http_error(exc) from exc
-    return _thread_schema(build_thread(db, conversation, claims.sub))
+    return thread_schema(build_thread(db, conversation, claims.sub))
 
 
 @router.delete(
@@ -485,7 +488,7 @@ def delete_report_conversation_comment(
         conversation = delete_comment(db, comment, user_id=claims.sub)
     except NotYourCommentError as exc:
         raise _http_error(exc) from exc
-    return _thread_schema(build_thread(db, conversation, claims.sub))
+    return thread_schema(build_thread(db, conversation, claims.sub))
 
 
 @router.post(
@@ -514,8 +517,8 @@ def post_report_conversation_resolve(
         )
     except StaleThreadError:
         current = get_conversation(db, conversation_id) or conversation
-        raise StaleConversationHTTPError(_thread_schema(build_thread(db, current, claims.sub))) from None
-    return _thread_schema(build_thread(db, get_conversation(db, conversation_id) or conversation, claims.sub))
+        raise StaleConversationHTTPError(thread_schema(build_thread(db, current, claims.sub))) from None
+    return thread_schema(build_thread(db, get_conversation(db, conversation_id) or conversation, claims.sub))
 
 
 @router.post(
@@ -534,7 +537,7 @@ def post_report_conversation_reopen(
     conversation = _conversation_or_404(db, conversation_id, claims, scope)
     _linked_member(member)
     reopen(db, conversation)
-    return _thread_schema(build_thread(db, get_conversation(db, conversation_id) or conversation, claims.sub))
+    return thread_schema(build_thread(db, get_conversation(db, conversation_id) or conversation, claims.sub))
 
 
 # "counts" is declared before the inbox so it can never be read as a conversation id.
