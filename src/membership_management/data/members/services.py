@@ -39,6 +39,7 @@ from membership_management.data.members.results import (
 )
 from membership_management.data.query_helpers import all_as
 from membership_management.data.small_groups.models import LeftReason, SmallGroupMember
+from membership_management.data.small_groups.roster_positions import delete_roster_positions_for_member
 
 logger = logging.getLogger(__name__)
 
@@ -270,16 +271,18 @@ def deactivate_member(
     if effective_date > today:
         session.rollback()
         raise EffectiveDateInFutureError
-    session.execute(
+    closed_group_ids = session.scalars(
         update(SmallGroupMember)
         .where(SmallGroupMember.member_id == member.id, SmallGroupMember.left_at.is_(None))
         # greatest() keeps the left_after_joined check satisfied for a not-yet-started membership.
         .values(
             left_at=func.greatest(SmallGroupMember.joined_at, today), left_reason=LeftReason.MEMBER_INACTIVE
         )
+        .returning(SmallGroupMember.small_group_id)
         # The ORM rows aren't touched afterwards, so don't spend a SELECT syncing them.
         .execution_options(synchronize_session=False)
-    )
+    ).all()
+    delete_roster_positions_for_member(session, member.id, closed_group_ids)
     _record_status_change(
         session,
         member,

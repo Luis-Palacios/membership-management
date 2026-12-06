@@ -12,6 +12,7 @@ from membership_management.data.guests.models import (
 )
 from membership_management.data.members.models import Member, MemberSex
 from membership_management.data.small_groups.models import LeftReason, SmallGroupMember
+from membership_management.data.small_groups.roster_positions import delete_roster_position
 
 
 class InvitedByNotFoundError(Exception):
@@ -134,6 +135,7 @@ def deactivate_guest(
     )
     if period is not None:
         end_guest_period(period, left_at=today, left_reason=LeftReason.GUEST_INACTIVE)
+        delete_roster_position(session, period.small_group_id, guest_id=guest.id)
     _record_status_change(
         session,
         guest,

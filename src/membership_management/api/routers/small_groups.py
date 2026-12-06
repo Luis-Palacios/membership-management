@@ -47,6 +47,7 @@ from membership_management.data.guests.services import (
 from membership_management.data.members.services import MemberInactiveError
 from membership_management.data.small_groups.models import GroupAudience, SmallGroup, SmallGroupRole
 from membership_management.data.small_groups.results import OtherGroup
+from membership_management.data.small_groups.roster_positions import get_roster_positions, roster_sort_key
 from membership_management.data.small_groups.services import (
     ActiveMembershipNotFoundError,
     GuestAlreadyInGroupError,
@@ -145,7 +146,7 @@ def _detail(db: MembersSessionDep, small_group: SmallGroup) -> SmallGroupDetailS
         if small_group.audience == GroupAudience.GUESTS
         else []
     )
-    # Guests are plain participants, listed after the members (leaders and co-leaders first among those).
+    # Sort by custom position first (rule 1), then default role/member-before-guest/name (rule 2-3).
     rows += [
         SmallGroupMemberSchema(
             person=PersonSchema(type="guest", id=g.guest_id, name=g.guest_name),
@@ -156,6 +157,12 @@ def _detail(db: MembersSessionDep, small_group: SmallGroup) -> SmallGroupDetailS
         )
         for g, standing in guests
     ]
+    positions = get_roster_positions(db, small_group.id)
+    rows.sort(
+        key=lambda row: roster_sort_key(
+            positions, key=(row.person.type, row.person.id), role=row.role, name=row.person.name
+        )
+    )
     return SmallGroupDetailSchema(
         id=small_group.id,
         name=small_group.name,

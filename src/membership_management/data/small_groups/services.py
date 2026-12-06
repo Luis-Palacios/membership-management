@@ -125,6 +125,11 @@ from membership_management.data.small_groups.results import (
     WeekStatus,
     person_key,
 )
+from membership_management.data.small_groups.roster_positions import (
+    delete_roster_position,
+    get_roster_positions,
+    roster_sort_key,
+)
 from membership_management.data.text_order import fold
 from membership_management.notifications.config import notification_settings
 
@@ -365,11 +370,7 @@ _ROLE_ORDER = {SmallGroupRole.LEADER: 0, SmallGroupRole.CO_LEADER: 1, SmallGroup
 
 
 def roster_on_date(session: Session, small_group_id: int, d: date) -> list[RosterPerson]:
-    """Everyone whose membership covers `d` (reports rule 3): leader, then co-leaders, then members,
-    then guests (in a guest group), each by name.
-
-    `missed_streak` is filled in by `get_report_roster`; here it is 0.
-    """
+    """Everyone whose membership covers `d` (reports rule 3), ordered by custom position then default."""
     best: dict[PersonKey, RosterPeriod] = {}
     for period in all_as(session, roster_periods_on_date_query(small_group_id, d), RosterPeriod):
         key = person_key(period.member_id, period.guest_id)
@@ -380,17 +381,21 @@ def roster_on_date(session: Session, small_group_id: int, d: date) -> list[Roste
         RosterPerson(p.member_id, p.guest_id, p.name, p.role, p.joined_at, missed_streak=0)
         for p in best.values()
     ]
-    return sorted(people, key=_roster_order)
+    positions = get_roster_positions(session, small_group_id)
+    return sorted(people, key=lambda person: _roster_order(person, positions))
 
 
-def _roster_order(person: RosterPerson | ReportAttendanceView) -> tuple[int, bool, str, int]:
-    """Leader, co-leaders, then plain participants; members before guests; then by name."""
-    return (
-        _ROLE_ORDER[person.role],
-        person.guest_id is not None,
-        person.name,
-        person.guest_id if person.guest_id is not None else (person.member_id or 0),
+def _roster_order(
+    person: RosterPerson | ReportAttendanceView,
+    positions: Mapping[PersonKey, int] | None = None,
+) -> tuple[bool, int, int, bool, str, int]:
+    """Custom position first (unpositioned after), then leader, co-leaders, members, guests, by name."""
+    key: PersonKey = (
+        ("guest", person.guest_id)
+        if person.guest_id is not None
+        else ("member", person.member_id or 0)
     )
+    return roster_sort_key(positions or {}, key=key, role=person.role, name=person.name)
 
 
 def _period_rank(period: RosterPeriod, d: date) -> tuple[bool, date, int]:
@@ -512,7 +517,8 @@ def build_report_detail(
         )
         for a, key in zip(report.attendances, keys, strict=True)
     ]
-    views.sort(key=_roster_order)
+    positions = get_roster_positions(session, report.small_group_id)
+    views.sort(key=lambda view: _roster_order(view, positions))
     items = report_item_views(session, frozenset({report.id})).get(report.id, [])
     return ReportDetail(
         id=report.id,
@@ -1681,6 +1687,7 @@ def remove_small_group_member(
         raise ActiveMembershipNotFoundError
     membership.left_at = today
     membership.left_reason = left_reason
+    delete_roster_position(session, small_group.id, member_id=member_id)
     session.commit()
 
 
@@ -1787,6 +1794,7 @@ def _check_guest_can_join(
     if moving is not None:
         moving.left_at = max(joined_at - timedelta(days=1), moving.joined_at)
         moving.left_reason = LeftReason.MOVED_GROUP
+        delete_roster_position(session, moving.small_group_id, guest_id=guest_id)
         # Close the old period before the new one is inserted, or the partial unique index on
         # active guest periods would see two.
         session.flush()
@@ -1825,6 +1833,7 @@ def remove_guest_from_group(
     if left_at < membership.joined_at or (last_report_date is not None and left_at < last_report_date):
         raise LeftTooEarlyError
     end_guest_period(membership, left_at=left_at, left_reason=left_reason)
+    delete_roster_position(session, small_group.id, guest_id=guest_id)
     session.commit()
 
 
