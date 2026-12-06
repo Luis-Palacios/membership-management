@@ -177,9 +177,10 @@ def entry_schemas(
     notes = notes_for_entries(db, done_ids)
     shares = shares_for_entries(db, done_ids)
     # Care-sharing Part 2: the thread's row indicators, for those who may open it (`careLog: view`).
+    can_open_threads = has_permission(ctx.claims, "careLog", "view")
     conversations = (
         summaries_for_entries(db, done_ids, ctx.claims.sub, comment_side(ctx.claims))
-        if has_permission(ctx.claims, "careLog", "view")
+        if can_open_threads
         else {}
     )
     sharing_enabled = notification_settings.care_log_share_notifications_enabled
@@ -278,6 +279,7 @@ def entry_schemas(
                 else None,
                 can_comment=(
                     can_write
+                    and can_open_threads
                     and entry.status == CareLogStatus.DONE
                     and entry.care_case_id is None
                     and member_id is not None

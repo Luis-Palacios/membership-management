@@ -153,14 +153,17 @@ def readers_of_entry(session: Session, perms_by_user: Mapping[str, Perms], entry
         viewer = (
             participant_viewer(session, perms, user_id, member_id)
             if member_id is not None
+            # Unlinked: the same scopes `api/care_access.care_context` gives them (no led groups).
             else CareLogViewer(
                 user_id=user_id,
                 sees_all=holds(perms, "careLog", "all"),
                 can_view=True,
-                members_full=False,
-                member_group_ids=frozenset(),
-                guests_full=False,
+                members_full=holds(perms, "members", "all"),
+                member_group_ids=None if holds(perms, "smallGroups", "all") else frozenset(),
+                guests_full=holds(perms, "guests", "all"),
                 guest_group_ids=frozenset(),
+                care_all=holds(perms, "care", "all"),
+                care_view=holds(perms, "care", "view"),
             )
         )
         if session.scalar(care_log_entry_visible_query(viewer, entry_id)) is not None:

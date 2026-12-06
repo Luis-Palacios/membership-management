@@ -575,7 +575,9 @@ def get_inbox(
             by_key["report", row.id] = _report_inbox_row(row, user_id, my_side)
     if care_ids:
         by_key.update(_care_inbox_rows(session, care_ids, user_id, my_side))
-    return InboxPage(items=[by_key[r.kind, r.id] for r in page], counts=counts, total=total)
+    # A thread hard-deleted between the page query and the row queries is skipped, not a KeyError.
+    items = [by_key[r.kind, r.id] for r in page if (r.kind, r.id) in by_key]
+    return InboxPage(items=items, counts=counts, total=total)
 
 
 def _last_comment(r: Row, user_id: str) -> InboxLastComment:
