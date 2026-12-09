@@ -37,7 +37,7 @@ foreign key.
 | 4. Reports: link validation, sync on submit / edit / delete, `ReportItemSchema` | ✅ | `282aee9` |
 | 5. Person timeline kind `prayerRequest` | ✅ | `348eca1` |
 | 6. Backfill migration (8 church weeks) | ✅ | `56edce2` |
-| 7. Seed, `docs/ARCHITECTURE.md`, `CLAUDE.md`, final checks | ✅ | `STAGE7` |
+| 7. Seed, `docs/ARCHITECTURE.md`, `CLAUDE.md`, final checks | ✅ | `c8501ad` |
 
 ## Layout
 
