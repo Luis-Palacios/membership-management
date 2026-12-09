@@ -16,6 +16,7 @@ from membership_management.data.small_groups.models import (
 
 if TYPE_CHECKING:
     # report_items imports PersonKey from here; annotations are evaluated lazily.
+    from membership_management.data.prayer.lists import PrayerRow
     from membership_management.data.small_groups.report_items import Segment
 
 # A member or a guest, as in an attendance row: ("member", id) or ("guest", id).
@@ -777,8 +778,18 @@ class TimelineCareEntry(NamedTuple):
     care: TimelineCare
 
 
+class TimelinePrayerEntry(NamedTuple):
+    """A prayer request tagging the person, asked or answered, on that church date (prayer rule 27)."""
+
+    entry_date: date
+    event: Literal["requested", "answered"]
+    row: "PrayerRow"
+
+
 # What a timeline lists: one kind per source (`timeline_services.py`).
-TimelineEntry = TimelineReportEntry | TimelineStatusEntry | TimelineCareLogEntry | TimelineCareEntry
+TimelineEntry = (
+    TimelineReportEntry | TimelineStatusEntry | TimelineCareLogEntry | TimelineCareEntry | TimelinePrayerEntry
+)
 
 
 class TimelineCounts(NamedTuple):

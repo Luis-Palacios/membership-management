@@ -6,6 +6,8 @@ from pydantic import Field
 from membership_management.api.schemas.base import CamelModel
 from membership_management.api.schemas.care_log import CareLogEntrySchema
 from membership_management.api.schemas.person import PersonSchema
+from membership_management.api.schemas.prayer_ref import PrayerRequestRefSchema
+from membership_management.api.schemas.prayer_requests import PrayerRequestRowSchema
 from membership_management.api.schemas.small_group_reports import SegmentSchema
 from membership_management.data.care.models import CareStatus, CareVisibility
 from membership_management.data.guests.models import GuestInactiveReason, GuestStatus
@@ -40,6 +42,8 @@ class TimelineItemSchema(CamelModel):
     id: int
     section: ReportSection
     segments: list[SegmentSchema]
+    # The request this item created or answers, when the caller can open it (prayer requests rules 21, 27).
+    prayer_request: PrayerRequestRefSchema | None = None
 
 
 class TimelineRowSchema(CamelModel):
@@ -119,12 +123,22 @@ class TimelineCareEntrySchema(CamelModel):
     care: TimelineCareSchema
 
 
+class TimelinePrayerEntrySchema(CamelModel):
+    """A prayer request that tags the person, asked (no report) or answered, on `date` (rule 27)."""
+
+    kind: Literal["prayerRequest"] = "prayerRequest"
+    date: date
+    event: Literal["requested", "answered"]
+    prayer_request: PrayerRequestRowSchema
+
+
 # staff-app skips a `kind` it doesn't know, so a new source can ship before the UI draws it (rule 15).
 TimelineEntrySchema = Annotated[
     TimelineReportEntrySchema
     | TimelineStatusEntrySchema
     | TimelineCareLogEntrySchema
-    | TimelineCareEntrySchema,
+    | TimelineCareEntrySchema
+    | TimelinePrayerEntrySchema,
     Field(discriminator="kind"),
 ]
 

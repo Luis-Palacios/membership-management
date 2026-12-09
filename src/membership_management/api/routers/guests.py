@@ -15,6 +15,7 @@ from membership_management.api.access import (
 from membership_management.api.care_access import CareContextDep
 from membership_management.api.church_time import church_date, church_today
 from membership_management.api.coded_errors import CodedHTTPError
+from membership_management.api.config import api_settings
 from membership_management.api.current_member import CurrentMemberDep
 from membership_management.api.dependencies import MembersSessionDep
 from membership_management.api.jwt_auth import (
@@ -24,6 +25,7 @@ from membership_management.api.jwt_auth import (
     require_permission,
 )
 from membership_management.api.person_timeline import TimelineParamsDep, timeline_schema
+from membership_management.api.prayer_access import PrayerContextDep
 from membership_management.api.rate_limit import default_user_rate_limit, rate_limit
 from membership_management.api.routers.small_groups import GUEST_JOIN_ERRORS, guest_join_http_error
 from membership_management.api.schemas.guests import (
@@ -66,6 +68,7 @@ from membership_management.data.guests.services import (
     reactivate_guest,
     update_guest,
 )
+from membership_management.data.prayer.queries import needs_update_cutoff
 from membership_management.data.small_groups.services import add_guest_to_group, get_small_group
 from membership_management.data.small_groups.timeline_services import get_person_timeline
 
@@ -282,8 +285,10 @@ def get_guest_timeline_route(
     group_scope: OptionalSmallGroupScopeDep,
     params: TimelineParamsDep,
     care: CareContextDep,
+    prayer: PrayerContextDep,
 ) -> PersonTimelineSchema:
     guest = _get_or_404(db, guest_id, scope)
+    today = church_today()
     timeline = get_person_timeline(
         db,
         ("guest", guest.id),
@@ -293,11 +298,13 @@ def get_guest_timeline_route(
         small_group_id=params.small_group_id,
         latest=params.latest,
         care_viewer=care.viewer,
-        today=church_today(),
+        today=today,
         care_date=church_date,
+        prayer_viewer=prayer.viewer,
+        prayer_cutoff=needs_update_cutoff(today, api_settings.church_timezone),
     )
     person = PersonSchema(type="guest", id=guest.id, name=guest.name)
-    return timeline_schema(db, claims, person, timeline, member_scope, scope, care)
+    return timeline_schema(db, claims, person, timeline, member_scope, scope, care, prayer)
 
 
 @router.post(

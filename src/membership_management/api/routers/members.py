@@ -12,6 +12,7 @@ from membership_management.api.access import (
 from membership_management.api.care_access import CareContextDep
 from membership_management.api.church_time import church_date, church_today
 from membership_management.api.coded_errors import CodedHTTPError
+from membership_management.api.config import api_settings
 from membership_management.api.current_member import CurrentMemberDep
 from membership_management.api.dependencies import MembersSessionDep
 from membership_management.api.jwt_auth import (
@@ -22,6 +23,7 @@ from membership_management.api.jwt_auth import (
     require_permission,
 )
 from membership_management.api.person_timeline import TimelineParamsDep, timeline_schema
+from membership_management.api.prayer_access import PrayerContextDep
 from membership_management.api.rate_limit import default_user_rate_limit, rate_limit
 from membership_management.api.schemas.members import (
     MemberCreateSchema,
@@ -64,6 +66,7 @@ from membership_management.data.members.services import (
     unlink_member_user,
     update_member,
 )
+from membership_management.data.prayer.queries import needs_update_cutoff
 from membership_management.data.small_groups.timeline_services import get_person_timeline
 
 router = APIRouter(
@@ -223,8 +226,10 @@ def get_member_timeline_route(
     guest_scope: GuestScopeDep,
     params: TimelineParamsDep,
     care: CareContextDep,
+    prayer: PrayerContextDep,
 ) -> PersonTimelineSchema:
     member = _get_or_404(db, member_id, scope)
+    today = church_today()
     timeline = get_person_timeline(
         db,
         ("member", member.id),
@@ -234,11 +239,13 @@ def get_member_timeline_route(
         small_group_id=params.small_group_id,
         latest=params.latest,
         care_viewer=care.viewer,
-        today=church_today(),
+        today=today,
         care_date=church_date,
+        prayer_viewer=prayer.viewer,
+        prayer_cutoff=needs_update_cutoff(today, api_settings.church_timezone),
     )
     person = PersonSchema(type="member", id=member.id, name=member.name)
-    return timeline_schema(db, claims, person, timeline, scope, guest_scope, care)
+    return timeline_schema(db, claims, person, timeline, scope, guest_scope, care, prayer)
 
 
 @router.post(

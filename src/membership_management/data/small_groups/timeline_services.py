@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import NamedTuple
 
+from sqlalchemy import exists, select
 from sqlalchemy.orm import Session
 
 from membership_management.data.care.access_rules import CareLogViewer
@@ -16,6 +17,14 @@ from membership_management.data.care.queries import (
     person_timeline_earliest_care_log_query,
 )
 from membership_management.data.care.services import load_entries
+from membership_management.data.prayer.access_rules import PrayerViewer
+from membership_management.data.prayer.lists import build_rows
+from membership_management.data.prayer.models import PrayerRequest, PrayerRequestPerson, PrayerStatus
+from membership_management.data.prayer.queries import (
+    prayer_changeable_condition,
+    prayer_deletable_condition,
+    prayer_visible_condition,
+)
 from membership_management.data.query_helpers import all_as
 from membership_management.data.small_groups.models import ReportSection, SmallGroupRole
 from membership_management.data.small_groups.queries import people_query
@@ -36,6 +45,7 @@ from membership_management.data.small_groups.results import (
     TimelineGroupRow,
     TimelineObservation,
     TimelinePeriod,
+    TimelinePrayerEntry,
     TimelineReportEntry,
     TimelineReportRow,
     TimelineRow,
@@ -132,6 +142,9 @@ class _TimelineRequest:
     today: date
     # The church date of a moment (the API's `church_date`), for the cares' dates.
     care_date: Callable[[datetime], date]
+    # Who sees prayer requests (prayer requests rule 19) and the instant before which one needs an update.
+    prayer_viewer: PrayerViewer
+    prayer_cutoff: datetime
 
 
 class _SourceResult(NamedTuple):
@@ -270,10 +283,52 @@ def _care_source(session: Session, request: _TimelineRequest) -> _SourceResult:
     return _SourceResult(entries, earliest, [])
 
 
+def _prayer_source(session: Session, request: _TimelineRequest) -> _SourceResult:
+    """The prayer requests that tag the person and the caller can open (prayer requests rule 27): one
+    *Prayer request* on `requested_on` for a request with no report (a report's already shows as its item
+    in the report row), and one *Prayer answered* on `answered_on` for an answered one. Picking a group
+    keeps that group's requests only. The range applies to each row's date."""
+    person_kind, person_id = request.person
+    tagged = exists().where(
+        PrayerRequestPerson.prayer_request_id == PrayerRequest.id,
+        (PrayerRequestPerson.member_id if person_kind == "member" else PrayerRequestPerson.guest_id)
+        == person_id,
+    )
+    viewer = request.prayer_viewer
+    query = select(
+        PrayerRequest,
+        prayer_changeable_condition(viewer).label("can_change"),
+        prayer_deletable_condition(viewer).label("can_delete"),
+    ).where(prayer_visible_condition(viewer), tagged)
+    if request.small_group_id is not None:
+        query = query.where(PrayerRequest.small_group_id == request.small_group_id)
+    found = [(r[0], bool(r[1]), bool(r[2])) for r in session.execute(query)]
+    rows = {row.request.id: row for row in build_rows(session, found, request.prayer_cutoff)}
+    all_entries: list[TimelineEntry] = []
+    for prayer, _, _ in found:
+        row = rows[prayer.id]
+        if prayer.source_report_id is None:
+            all_entries.append(TimelinePrayerEntry(prayer.requested_on, "requested", row))
+        if prayer.status == PrayerStatus.ANSWERED and prayer.answered_on is not None:
+            all_entries.append(TimelinePrayerEntry(prayer.answered_on, "answered", row))
+    earliest = min((e.entry_date for e in all_entries if isinstance(e, TimelinePrayerEntry)), default=None)
+    entries = [
+        e
+        for e in all_entries
+        if isinstance(e, TimelinePrayerEntry)
+        and (request.from_ is None or request.to is None or request.from_ <= e.entry_date <= request.to)
+    ]
+    # Newest first; on a day the answer goes above the request.
+    entries.sort(key=lambda e: (e.entry_date, e.event == "answered", e.row.request.id), reverse=True)
+    if request.latest is not None:
+        entries = entries[: request.latest]
+    return _SourceResult(list[TimelineEntry](entries), earliest, [])
+
+
 # A new kind of entry is one more source here and in `TimelineEntry`. No source knows about the others.
 # The order breaks ties on a date: an earlier source's entries go above a later one's (rule 15): status
-# changes, then care log entries, then cares, then reports.
-_SOURCES = (_status_source, _care_log_source, _care_source, _report_source)
+# changes, then care log entries, then cares, then prayer requests, then reports.
+_SOURCES = (_status_source, _care_log_source, _care_source, _prayer_source, _report_source)
 
 
 def get_person_timeline(
@@ -288,6 +343,8 @@ def get_person_timeline(
     care_viewer: CareLogViewer,
     today: date,
     care_date: Callable[[datetime], date],
+    prayer_viewer: PrayerViewer,
+    prayer_cutoff: datetime,
 ) -> PersonTimeline:
     """A member's or guest's timeline as the caller may see it, merged from every source.
 
@@ -299,7 +356,17 @@ def get_person_timeline(
     if latest is None and (from_ is None or to is None):
         raise ValueError("a timeline needs `latest` or both dates; use resolve_range")
     request = _TimelineRequest(
-        person, observation_groups, from_, to, small_group_id, latest, care_viewer, today, care_date
+        person,
+        observation_groups,
+        from_,
+        to,
+        small_group_id,
+        latest,
+        care_viewer,
+        today,
+        care_date,
+        prayer_viewer,
+        prayer_cutoff,
     )
     results = [source(session, request) for source in _SOURCES]
 
@@ -312,7 +379,9 @@ def get_person_timeline(
     shown_items = [item for row in rows for item in row.items]
     counts = TimelineCounts(
         notes=sum(1 for row in rows if row.observation is not None),
-        prayer=sum(1 for i in shown_items if i.section == ReportSection.PRAYER),
+        # The Prayer chip covers the report rows' prayer items and the prayer request rows (rule 27).
+        prayer=sum(1 for i in shown_items if i.section == ReportSection.PRAYER)
+        + sum(1 for entry in entries if isinstance(entry, TimelinePrayerEntry)),
         praise=sum(1 for i in shown_items if i.section == ReportSection.PRAISE),
         follow_up=sum(1 for i in shown_items if i.section == ReportSection.FOLLOW_UP),
         care_log=sum(1 for entry in entries if isinstance(entry, TimelineCareLogEntry)),

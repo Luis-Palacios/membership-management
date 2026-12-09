@@ -12,6 +12,8 @@ from membership_management.api.care_access import CareContext
 from membership_management.api.care_log import entry_schemas
 from membership_management.api.church_time import church_now, church_today
 from membership_management.api.jwt_auth import AuthClaims
+from membership_management.api.prayer_access import PrayerContext
+from membership_management.api.prayer_requests import request_refs, row_schemas
 from membership_management.api.report_items import segment_schemas, tagged_in
 from membership_management.api.schemas.person import PersonSchema
 from membership_management.api.schemas.person_timeline import (
@@ -27,6 +29,7 @@ from membership_management.api.schemas.person_timeline import (
     TimelineGroupSchema,
     TimelineItemSchema,
     TimelineObservationSchema,
+    TimelinePrayerEntrySchema,
     TimelineReportEntrySchema,
     TimelineRowSchema,
     TimelineStatusEntrySchema,
@@ -39,6 +42,7 @@ from membership_management.data.small_groups.results import (
     TimelineCareLogEntry,
     TimelineEntry,
     TimelineGroup,
+    TimelinePrayerEntry,
     TimelineReportEntry,
     TimelineRow,
     TimelineStatusEntry,
@@ -106,6 +110,7 @@ def timeline_schema(
     member_scope: MemberScope,
     guest_scope: GuestScope,
     care: CareContext,
+    prayer: PrayerContext,
 ) -> PersonTimelineSchema:
     """Chips follow rule 12 for the caller; the person's own is viewable (the caller is on their page)."""
     own: PersonKey = (person.type, person.id)
@@ -117,6 +122,14 @@ def timeline_schema(
         member_scope,
         guest_scope,
     ) | {own}
+    # Prayer requests rules 21 and 27: the pill on a report's prayer and praise items, and the request rows.
+    refs = request_refs(
+        db,
+        prayer.viewer,
+        (item.prayer_request_id for row in reports for item in row.items),
+    )
+    prayer_entries = [entry for entry in timeline.entries if isinstance(entry, TimelinePrayerEntry)]
+    prayer_schemas = iter(row_schemas(db, prayer, [entry.row for entry in prayer_entries]))
 
     def row_schema(row: TimelineRow) -> TimelineRowSchema:
         return TimelineRowSchema(
@@ -141,7 +154,12 @@ def timeline_schema(
             else None,
             items=[
                 TimelineItemSchema(
-                    id=item.id, section=item.section, segments=segment_schemas(item.segments, viewable)
+                    id=item.id,
+                    section=item.section,
+                    segments=segment_schemas(item.segments, viewable),
+                    prayer_request=refs.get(item.prayer_request_id)
+                    if item.prayer_request_id is not None
+                    else None,
                 )
                 for item in row.items
             ],
@@ -155,6 +173,10 @@ def timeline_schema(
             return TimelineReportEntrySchema(date=entry.entry_date, report=row_schema(entry.row))
         if isinstance(entry, TimelineCareLogEntry):
             return TimelineCareLogEntrySchema(date=entry.entry_date, entry=next(care_schemas))
+        if isinstance(entry, TimelinePrayerEntry):
+            return TimelinePrayerEntrySchema(
+                date=entry.entry_date, event=entry.event, prayer_request=next(prayer_schemas)
+            )
         if isinstance(entry, TimelineCareEntry):
             return TimelineCareEntrySchema(
                 date=entry.entry_date,
