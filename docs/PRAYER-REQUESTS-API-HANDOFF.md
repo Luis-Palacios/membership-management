@@ -35,7 +35,7 @@ foreign key.
 | 2. Access function, add / read / edit / delete, list and counts | ✅ | `fbfd159` |
 | 3. Status, updates, *Still praying*, the stream, the form's open list | ✅ | `27b78a2` |
 | 4. Reports: link validation, sync on submit / edit / delete, `ReportItemSchema` | ✅ | `282aee9` |
-| 5. Person timeline kind `prayerRequest` | pending | |
+| 5. Person timeline kind `prayerRequest` | ✅ | `348eca1` |
 | 6. Backfill migration (8 church weeks) | pending | |
 | 7. Seed, `docs/ARCHITECTURE.md`, `CLAUDE.md`, final checks | pending | |
 
