@@ -341,4 +341,4 @@ def _names(session: Session, items: Iterable[ReportItemRow]) -> dict[PersonKey, 
 
 def _item_view(item: ReportItemRow, names: dict[PersonKey, str]) -> ReportItemView:
     segments: list[Segment] = text_to_segments(item.text, names)
-    return ReportItemView(item.id, ReportSection(item.section), segments)
+    return ReportItemView(item.id, ReportSection(item.section), segments, item.prayer_request_id)

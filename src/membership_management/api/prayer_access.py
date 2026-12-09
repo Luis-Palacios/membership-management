@@ -22,15 +22,15 @@ from membership_management.data.small_groups.access_rules import SmallGroupScope
 from membership_management.data.small_groups.services import get_led_small_group_ids
 
 
-def prayer_viewer(db: Session, claims: AuthClaims, member: Member | None) -> PrayerViewer:
-    """The caller as the access function sees them. The led groups are looked up on every request, so a
-    leader who steps down loses the group's requests on the next one (rule 19); nothing is queried for
-    a caller who can't view requests."""
+def prayer_viewer(db: Session, claims: AuthClaims, member_id: int | None) -> PrayerViewer:
+    """The caller as the access function sees them (`member_id` is their linked member's, if any). The
+    led groups are looked up on every request, so a leader who steps down loses the group's requests on
+    the next one (rule 19); nothing is queried for a caller who can't view requests."""
     can_view = has_permission(claims, "prayerRequest", "view")
-    led = get_led_small_group_ids(db, member.id) if member is not None and can_view else frozenset()
+    led = get_led_small_group_ids(db, member_id) if member_id is not None and can_view else frozenset()
     return PrayerViewer(
         user_id=claims.sub,
-        member_id=member.id if member is not None else None,
+        member_id=member_id,
         sees_all=has_permission(claims, "prayerRequest", "all"),
         can_view=can_view,
         can_update=has_permission(claims, "prayerRequest", "update"),
@@ -59,9 +59,8 @@ def get_prayer_context(
     guest_scope: GuestScopeDep,
     group_scope: OptionalSmallGroupScopeDep,
 ) -> PrayerContext:
-    return PrayerContext(
-        claims, member, prayer_viewer(db, claims, member), member_scope, guest_scope, group_scope
-    )
+    viewer = prayer_viewer(db, claims, member.id if member is not None else None)
+    return PrayerContext(claims, member, viewer, member_scope, guest_scope, group_scope)
 
 
 PrayerContextDep = Annotated[PrayerContext, Depends(get_prayer_context)]

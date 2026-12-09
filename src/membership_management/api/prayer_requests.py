@@ -10,12 +10,12 @@ from membership_management.api.access import viewable_people
 from membership_management.api.jwt_auth import has_permission
 from membership_management.api.prayer_access import PrayerContext
 from membership_management.api.report_items import segment_schemas
+from membership_management.api.schemas.prayer_ref import PrayerRequestRefSchema
 from membership_management.api.schemas.prayer_requests import (
     PrayerAuthorSchema,
     PrayerGroupSchema,
     PrayerLastUpdateSchema,
     PrayerRequestDetailSchema,
-    PrayerRequestRefSchema,
     PrayerRequestRowSchema,
     PrayerSourceSchema,
     PrayerStreamItemSchema,

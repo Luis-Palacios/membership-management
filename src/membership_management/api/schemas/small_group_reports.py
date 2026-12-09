@@ -13,6 +13,7 @@ from pydantic import (
 
 from membership_management.api.schemas.base import CamelModel
 from membership_management.api.schemas.person import PersonSchema
+from membership_management.api.schemas.prayer_ref import PrayerRequestRefSchema
 from membership_management.data.small_groups.models import (
     ConversationStatus,
     GroupAudience,
@@ -124,6 +125,9 @@ SegmentInputSchema = Annotated[TextSegmentInputSchema | PersonSegmentInputSchema
 
 class ReportItemInputSchema(CamelModel):
     segments: Annotated[list[SegmentInputSchema], Field(max_length=200)]
+    # Prayer requests rules 7, 9 and 10: the request a prayer item created (sent back as it was read) or
+    # a praise item answers. Always null on a follow-up.
+    prayer_request_id: int | None = None
 
 
 SectionItemsInput = Annotated[list[ReportItemInputSchema], Field(max_length=100)]
@@ -246,6 +250,10 @@ SegmentSchema = Annotated[TextSegmentSchema | PersonSegmentSchema, Field(discrim
 class ReportItemSchema(CamelModel):
     id: int
     segments: list[SegmentSchema]
+    # The item's request, only when the viewer can see it (prayer requests rule 21).
+    prayer_request: PrayerRequestRefSchema | None = None
+    # The raw link, there to be sent back on a save; only for callers who can edit the report.
+    prayer_request_id: int | None = None
 
 
 class ReportSectionsSchema(CamelModel):

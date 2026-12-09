@@ -642,6 +642,7 @@ def report_items_query(report_ids: frozenset[int]) -> Select:
             SmallGroupReportItem.report_id.label("report_id"),
             SmallGroupReportItem.section.label("section"),
             SmallGroupReportItem.text.label("text"),
+            SmallGroupReportItem.prayer_request_id.label("prayer_request_id"),
         )
         .where(SmallGroupReportItem.report_id.in_(report_ids))
         .order_by(SmallGroupReportItem.report_id, section_order, SmallGroupReportItem.position)

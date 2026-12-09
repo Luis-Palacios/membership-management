@@ -18,6 +18,11 @@ from membership_management.data.guests.services import (
 from membership_management.data.members.models import Member, MemberStatus
 from membership_management.data.members.queries import tag_search_query
 from membership_management.data.members.services import MemberInactiveError
+from membership_management.data.prayer.report_sync import (
+    check_item_links,
+    release_report_requests,
+    sync_report_requests,
+)
 from membership_management.data.query_helpers import all_as, first_as
 from membership_management.data.small_groups.models import (
     GroupAudience,
@@ -399,9 +404,7 @@ def _roster_order(
 ) -> tuple[bool, int, int, bool, str, int]:
     """Custom position first (unpositioned after), then leader, co-leaders, members, guests, by name."""
     key: PersonKey = (
-        ("guest", person.guest_id)
-        if person.guest_id is not None
-        else ("member", person.member_id or 0)
+        ("guest", person.guest_id) if person.guest_id is not None else ("member", person.member_id or 0)
     )
     return roster_sort_key(positions or {}, key=key, role=person.role, name=person.name)
 
@@ -597,7 +600,12 @@ def create_report(
         p.member_id == submitter_member_id and p.role != SmallGroupRole.MEMBER for p in roster
     ):
         raise NotGroupLeaderOnDateError
-    items = _new_items(session, body.sections or {}, previously_tagged={}) if body.held else []
+    items = (
+        _new_items(session, body.sections or {}, previously_tagged={}, links=body.prayer_request_links)
+        if body.held
+        else []
+    )
+    _check_links(session, small_group.id, None, items)
     report = SmallGroupReport(
         small_group_id=small_group.id,
         meeting_date=body.meeting_date,
@@ -718,7 +726,13 @@ def update_report(
         _commit_report_or_raise_conflict(session, report.small_group_id, body.meeting_date, viewer)
         return report
     _validated_roster(session, report.small_group, body, allow_unanswered=report.status == ReportStatus.DRAFT)
-    items = _new_items(session, body.sections or {}, previously_tagged=_tagged_by_section(session, report.id))
+    items = _new_items(
+        session,
+        body.sections or {},
+        previously_tagged=_tagged_by_section(session, report.id),
+        links=body.prayer_request_links,
+    )
+    _check_links(session, report.small_group_id, report.id, items)
     may_edit_observations = observations_visible_to(
         sees_all_observations=sees_all_observations, leads_group=leads_group
     )
@@ -752,7 +766,18 @@ def update_report(
         if may_edit_observations:
             row.observation = attendance.observation
     _mark_edited(report, editor_member_id)
-    _commit_report_or_raise_conflict(session, report.small_group_id, body.meeting_date, viewer)
+
+    def sync_prayer_requests() -> None:
+        # Prayer requests rule 9: a submitted report's prayer items keep their requests in step. A draft
+        # creates none (rule 6).
+        if report.status == ReportStatus.SUBMITTED:
+            member_id = editor_member_id if editor_member_id is not None else report.submitted_by_member_id
+            if member_id is not None:
+                sync_report_requests(session, report, member_id=member_id)
+
+    _commit_report_or_raise_conflict(
+        session, report.small_group_id, body.meeting_date, viewer, before_commit=sync_prayer_requests
+    )
     return report
 
 
@@ -806,6 +831,8 @@ class _NewItem(NamedTuple):
     section: ReportSection
     text: str
     people: list[PersonKey]
+    # The `prayerRequestId` the client sent (prayer requests rules 7, 9 and 10), checked by `_check_links`.
+    prayer_request_id: int | None = None
 
 
 def set_new_report_items(session: Session, report: SmallGroupReport, sections: SectionsInput) -> None:
@@ -818,24 +845,30 @@ def _new_items(
     sections: SectionsInput,
     *,
     previously_tagged: Mapping[ReportSection, Collection[PersonKey]],
+    links: Mapping[ReportSection, Sequence[int | None]] | None = None,
 ) -> list[_NewItem]:
     """A held report's items (report tags rules 2, 3 and 7).
 
     A person already tagged in the same section before the edit (`previously_tagged`) may stay
-    tagged while inactive.
+    tagged while inactive. `links` are the `prayerRequestId`s the client sent, in the order of
+    `sections`; an item dropped for being empty takes its link with it.
     """
     items: list[_NewItem] = []
     for section in ReportSection:
-        texts = [segments_to_text(segments) for segments in sections.get(section, [])]
-        texts = [(text, people) for text, people in texts if text]  # empty items aren't saved
+        section_links = (links or {}).get(section, [])
+        converted = [
+            (*segments_to_text(segments), section_links[index] if index < len(section_links) else None)
+            for index, segments in enumerate(sections.get(section, []))
+        ]
+        texts = [entry for entry in converted if entry[0]]  # empty items aren't saved
         if len(texts) > MAX_ITEMS_PER_SECTION:
             raise ReportItemsLimitError(section)
-        for text, people in texts:
+        for text, people, request_id in texts:
             if len(people) > MAX_TAGS_PER_ITEM:
                 raise ReportItemsLimitError(section)
             if len(text) > MAX_ITEM_LENGTH:
                 raise ReportItemTooLongError(section)
-            items.append(_NewItem(section, text, people))
+            items.append(_NewItem(section, text, people, request_id))
     tagged = {person for item in items for person in item.people}
     found = _tagged_people(session, tagged)
     if len(found) != len(tagged):
@@ -869,6 +902,16 @@ def _tagged_by_section(session: Session, report_id: int) -> dict[ReportSection, 
     return tagged
 
 
+def _check_links(session: Session, group_id: int, report_id: int | None, items: Sequence[_NewItem]) -> None:
+    """Rules 9 and 10: the `prayerRequestId`s of a save (422 `prayer_request`)."""
+    check_item_links(
+        session,
+        group_id=group_id,
+        report_id=report_id,
+        items=[(item.section, item.prayer_request_id) for item in items],
+    )
+
+
 def _item_models(items: Sequence[_NewItem]) -> list[SmallGroupReportItem]:
     """Rows for `items`, positioned from 0 inside each section in the order given."""
     next_position: dict[ReportSection, int] = {}
@@ -881,6 +924,7 @@ def _item_models(items: Sequence[_NewItem]) -> list[SmallGroupReportItem]:
                 section=item.section,
                 position=position,
                 text=item.text,
+                prayer_request_id=item.prayer_request_id,
                 people=[
                     SmallGroupReportItemPerson(
                         member_id=person_id if kind == "member" else None,
@@ -904,7 +948,7 @@ def report_item_views(session: Session, report_ids: frozenset[int]) -> dict[int,
     for row in rows:
         segments: list[Segment] = text_to_segments(row.text, names)
         views.setdefault(row.report_id, []).append(
-            ReportItemView(row.id, ReportSection(row.section), segments)
+            ReportItemView(row.id, ReportSection(row.section), segments, row.prayer_request_id)
         )
     return views
 
@@ -949,14 +993,17 @@ def delete_report(
     report: SmallGroupReport,
     *,
     before_delete: Callable[[Session, SmallGroupReport], object] | None = None,
+    member_id: int | None = None,
 ) -> None:
     """Delete the report; its attendance rows go with it (rule 8: not when the group is closed).
     `before_delete` runs first, in the same transaction (care writes the `unlinked` events of the cares
-    linked to it; this package can't import care)."""
+    linked to it; this package can't import care). The report's prayer requests are deleted when
+    nobody touched them and unlinked otherwise (prayer requests rule 9); `member_id` is who deletes."""
     if report.small_group.closed_at is not None:
         raise SmallGroupClosedError
     if before_delete is not None:
         before_delete(session, report)
+    release_report_requests(session, report, member_id=member_id)
     session.delete(report)
     session.commit()
 
@@ -1536,9 +1583,12 @@ def _add_submitted_event(session: Session, report: SmallGroupReport) -> int | No
 
 
 def _on_report_submitted(session: Session, report: SmallGroupReport) -> int | None:
-    """What a report becoming submitted does in its own transaction: clears the reminder entries it
-    completes (notifications spec, rule 14, while the in-app list is on), then writes the submitted
-    event. Returns the event's id, if one was written."""
+    """What a report becoming submitted does in its own transaction: creates the prayer requests of its
+    prayer items (prayer requests rules 5 and 6), clears the reminder entries it completes
+    (notifications spec, rule 14, while the in-app list is on), then writes the submitted event.
+    Returns the event's id, if one was written."""
+    if report.held and report.submitted_by_member_id is not None:
+        sync_report_requests(session, report, member_id=report.submitted_by_member_id)
     if notification_settings.in_app_notifications_enabled:
         clear_reminder_entries(session, report.small_group_id, church_sunday(report.meeting_date))
     return _add_submitted_event(session, report)
@@ -1551,13 +1601,17 @@ def _commit_report_or_raise_conflict(
     viewer: DraftViewer,
     *,
     submitted: SmallGroupReport | None = None,
+    before_commit: Callable[[], object] | None = None,
 ) -> int | None:
     """Commit, mapping a lost race on (group, meeting date) to the same error as the check. With
     `submitted` (a report filed straight as submitted), its submitted event goes in the same
-    transaction; its flush is inside the `try`, since that's where the race can show. Returns the
+    transaction; its flush is inside the `try`, since that's where the race can show. `before_commit`
+    runs in the same `try` for the same reason (the prayer requests' sync flushes). Returns the
     event's id, if one was written."""
     try:
         event_id = _on_report_submitted(session, submitted) if submitted is not None else None
+        if before_commit is not None:
+            before_commit()
         session.commit()
     except IntegrityError as exc:
         session.rollback()

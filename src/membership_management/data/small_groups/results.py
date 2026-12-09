@@ -151,6 +151,9 @@ class ReportInput(NamedTuple):
     replaces_no_meeting: bool = False
     # The items of a held report; None for a no meeting.
     sections: SectionsInput | None = None
+    # The `prayerRequestId` the client sent for each item of `sections`, in the same order (None for an
+    # item with no link). Prayer requests rules 7, 9 and 10.
+    prayer_request_links: dict[ReportSection, list[int | None]] | None = None
     # Create only; an edit never changes the status (submitting has its own route). A no meeting is
     # always submitted.
     status: ReportStatus = ReportStatus.SUBMITTED
@@ -188,6 +191,8 @@ class ReportItemRow(NamedTuple):
     report_id: int
     section: ReportSection
     text: str
+    # Prayer requests spec: the request a prayer item created / a praise item answers.
+    prayer_request_id: int | None = None
 
 
 class TaggedPersonRow(NamedTuple):
@@ -240,6 +245,8 @@ class ReportItemView(NamedTuple):
     id: int
     section: ReportSection
     segments: list["Segment"]
+    # The raw link; the API decides whether the viewer sees the request and gets the id back.
+    prayer_request_id: int | None = None
 
 
 class ReportAttendanceView(NamedTuple):

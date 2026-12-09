@@ -155,6 +155,7 @@ def person_timeline_items_query(person: PersonKey, report_ids: Collection[int]) 
             SmallGroupReportItem.report_id.label("report_id"),
             SmallGroupReportItem.section.label("section"),
             SmallGroupReportItem.text.label("text"),
+            SmallGroupReportItem.prayer_request_id.label("prayer_request_id"),
         )
         .join(SmallGroupReportItemPerson, SmallGroupReportItemPerson.item_id == SmallGroupReportItem.id)
         .where(SmallGroupReportItem.report_id.in_(report_ids), _is_person(SmallGroupReportItemPerson, person))

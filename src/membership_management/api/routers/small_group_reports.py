@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from datetime import date, timedelta
 from typing import Annotated
 
@@ -31,9 +32,17 @@ from membership_management.api.jwt_auth import (
     has_permission,
     require_permission,
 )
+from membership_management.api.prayer_access import prayer_viewer
+from membership_management.api.prayer_requests import request_refs
 from membership_management.api.rate_limit import default_user_rate_limit, rate_limit
-from membership_management.api.report_items import sections_input, sections_schema, viewable_tagged
+from membership_management.api.report_items import (
+    prayer_request_links,
+    sections_input,
+    sections_schema,
+    viewable_tagged,
+)
 from membership_management.api.schemas.person import PersonSchema
+from membership_management.api.schemas.prayer_ref import PrayerRequestRefSchema
 from membership_management.api.schemas.small_group_reports import (
     DraftItemSchema,
     ExistingReportSchema,
@@ -88,6 +97,7 @@ from membership_management.data.care.report_drafts import (
     create_queued_entries,
     queue_writers,
 )
+from membership_management.data.prayer.errors import PrayerInvalidError
 from membership_management.data.small_groups.conversation_services import get_section_conversations
 from membership_management.data.small_groups.models import SmallGroup, SmallGroupReport
 from membership_management.data.small_groups.results import (
@@ -242,6 +252,9 @@ def _http_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=422, detail="Unknown person to tag.")
     if isinstance(exc, InactiveTagError):
         return HTTPException(status_code=422, detail=f"{exc.name} is inactive and can't be tagged.")
+    if isinstance(exc, PrayerInvalidError):
+        # Prayer requests rules 9 and 10: a `prayerRequestId` that isn't this report's (422 `prayer_request`).
+        return CodedHTTPError(422, exc.message, exc.code)
     if isinstance(exc, NoMeetingWeekNotFoundError):
         return HTTPException(status_code=404, detail=f"No meeting week with ID {exc.week_id} not found.")
     raise exc
@@ -257,7 +270,13 @@ def _can_write_reports(claims: CurrentClaimsDep) -> None:
 
 
 # The item errors a create or edit can raise (report tags rules 3 and 7).
-_ITEM_ERRORS = (ReportItemsLimitError, ReportItemTooLongError, UnknownTagError, InactiveTagError)
+_ITEM_ERRORS = (
+    ReportItemsLimitError,
+    ReportItemTooLongError,
+    UnknownTagError,
+    InactiveTagError,
+    PrayerInvalidError,
+)
 
 
 @router.get(
@@ -370,6 +389,7 @@ def _to_input(body: HeldReportBodySchema | NotHeldReportBodySchema) -> ReportInp
         ],
         replaces_no_meeting=body.replaces_no_meeting,
         sections=sections_input(body.sections),
+        prayer_request_links=prayer_request_links(body.sections),
         status=body.status,
     )
 
@@ -386,9 +406,16 @@ def _no_meeting_week_schema(week: NoMeetingWeekRow) -> NoMeetingWeekSchema:
     )
 
 
-def _detail_schema(detail: ReportDetail, viewable: frozenset[PersonKey]) -> ReportDetailSchema:
+def _detail_schema(
+    detail: ReportDetail,
+    viewable: frozenset[PersonKey],
+    refs: Mapping[int, PrayerRequestRefSchema],
+    *,
+    echo_prayer_request_ids: bool,
+) -> ReportDetailSchema:
     """Map the service's detail. Observation keys are only passed when visible, so they stay unset
-    (and are dropped by `response_model_exclude_unset`) when they aren't."""
+    (and are dropped by `response_model_exclude_unset`) when they aren't. `refs` are the prayer requests
+    the caller can see; `echo_prayer_request_ids` is whether they can edit the report."""
     visible = detail.observations_visible
     open_group = detail.small_group_closed_at is None
     attendances = [
@@ -426,7 +453,7 @@ def _detail_schema(detail: ReportDetail, viewable: frozenset[PersonKey]) -> Repo
         not_held_reason=detail.not_held_reason,
         no_meeting_week_id=detail.no_meeting_week_id,
         address=detail.address,
-        sections=sections_schema(detail.items, viewable),
+        sections=sections_schema(detail.items, viewable, refs, echo_ids=echo_prayer_request_ids),
         submitted_by=(
             ReportPersonSchema(member_id=detail.submitted_by_member_id, name=detail.submitted_by_name)
             if detail.submitted_by_member_id is not None and detail.submitted_by_name is not None
@@ -479,7 +506,16 @@ def _detail_of(
         sees_all_observations=sees_all_observations(claims),
         leads_group=leads_group(scope, report.small_group_id),
     )
-    return _detail_schema(detail, viewable_tagged(db, claims, detail.items, member_scope, guest_scope))
+    refs = request_refs(
+        db, prayer_viewer(db, claims, scope.member_id), (i.prayer_request_id for i in detail.items)
+    )
+    return _detail_schema(
+        detail,
+        viewable_tagged(db, claims, detail.items, member_scope, guest_scope),
+        refs,
+        echo_prayer_request_ids=detail.small_group_closed_at is None
+        and has_permission(claims, "smallGroupReports", "update"),
+    )
 
 
 # Declared before `/small-group-reports/{report_id}` so "summary" is never read as a report id.
@@ -743,6 +779,12 @@ def get_small_group_reports_shared(
     viewable = viewable_tagged(
         db, claims, [i for e in shared.entries for i in e.items], member_scope, guest_scope
     )
+    # Prayer requests rule 21: the pill only for requests the caller can see, decided once for the week.
+    refs = request_refs(
+        db,
+        prayer_viewer(db, claims, scope.member_id),
+        (i.prayer_request_id for e in shared.entries for i in e.items),
+    )
     return ReportSharedSchema(
         week_start=shared.week_start,
         week_end=shared.week_end,
@@ -758,7 +800,7 @@ def get_small_group_reports_shared(
                 leaders=[
                     WeekLeaderSchema(member_id=l.member_id, name=l.name, role=l.role) for l in e.leaders
                 ],
-                sections=sections_schema(e.items, viewable),
+                sections=sections_schema(e.items, viewable, refs),
                 conversations={
                     section: SharedConversationSchema(
                         id=c.id,
@@ -1025,7 +1067,7 @@ def delete_small_group_report(
         unlink_report_sources(session, deleted.id, user_id=claims.sub)
 
     try:
-        delete_report(db, report, before_delete=unlink_cares)
+        delete_report(db, report, before_delete=unlink_cares, member_id=scope.member_id)
     except SmallGroupClosedError as exc:
         raise _http_error(exc) from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)

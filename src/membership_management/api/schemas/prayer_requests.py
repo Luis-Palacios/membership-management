@@ -138,14 +138,6 @@ class PrayerCountsSchema(CamelModel):
     all: int
 
 
-class PrayerRequestRefSchema(CamelModel):
-    """What a report item says about its request (rule 21), only for viewers who can see it."""
-
-    id: int
-    status: PrayerStatus
-    answer_kind: PrayerAnswerKind | None
-
-
 class PrayerOpenRowSchema(PrayerRequestRowSchema):
     # *Still praying* is already recorded for the report the form is on (pressing it again does nothing).
     prayed_on_this_report: bool

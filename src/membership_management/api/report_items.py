@@ -1,11 +1,12 @@
 """Report items as the API sends and receives them: segments, with `viewable` decided by the caller."""
 
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 
 from sqlalchemy.orm import Session
 
 from membership_management.api.access import GuestScope, MemberScope, viewable_people
 from membership_management.api.jwt_auth import AuthClaims
+from membership_management.api.schemas.prayer_ref import PrayerRequestRefSchema
 from membership_management.api.schemas.small_group_reports import (
     PersonSegmentSchema,
     ReportItemInputSchema,
@@ -28,6 +29,15 @@ def sections_input(sections: ReportSectionsInputSchema) -> SectionsInput:
         ReportSection.PRAYER: [_segments_input(item) for item in sections.prayer],
         ReportSection.PRAISE: [_segments_input(item) for item in sections.praise],
         ReportSection.FOLLOW_UP: [_segments_input(item) for item in sections.follow_up],
+    }
+
+
+def prayer_request_links(sections: ReportSectionsInputSchema) -> dict[ReportSection, list[int | None]]:
+    """The `prayerRequestId` of each item, in the order of `sections_input` (prayer requests rules 7-10)."""
+    return {
+        ReportSection.PRAYER: [item.prayer_request_id for item in sections.prayer],
+        ReportSection.PRAISE: [item.prayer_request_id for item in sections.praise],
+        ReportSection.FOLLOW_UP: [item.prayer_request_id for item in sections.follow_up],
     }
 
 
@@ -79,10 +89,26 @@ def segment_schemas(segments: Sequence[Segment], viewable: Collection[PersonKey]
     return result
 
 
-def sections_schema(items: Sequence[ReportItemView], viewable: Collection[PersonKey]) -> ReportSectionsSchema:
+def sections_schema(
+    items: Sequence[ReportItemView],
+    viewable: Collection[PersonKey],
+    refs: Mapping[int, PrayerRequestRefSchema] | None = None,
+    *,
+    echo_ids: bool = False,
+) -> ReportSectionsSchema:
+    """`refs` are the requests the viewer can see (prayer requests rule 21; none means no pills) and
+    `echo_ids` sends each item's raw `prayerRequestId` back, for callers who can edit the report."""
+
     def section(key: ReportSection) -> list[ReportItemSchema]:
         return [
-            ReportItemSchema(id=i.id, segments=segment_schemas(i.segments, viewable))
+            ReportItemSchema(
+                id=i.id,
+                segments=segment_schemas(i.segments, viewable),
+                prayer_request=(refs or {}).get(i.prayer_request_id)
+                if i.prayer_request_id is not None
+                else None,
+                prayer_request_id=i.prayer_request_id if echo_ids else None,
+            )
             for i in items
             if i.section == key
         ]

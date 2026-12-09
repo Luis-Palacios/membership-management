@@ -23,12 +23,12 @@ from membership_management.data.prayer.events import add_update, touch
 from membership_management.data.prayer.models import (
     PrayerAnswerKind,
     PrayerRequest,
-    PrayerRequestPerson,
     PrayerRequestUpdate,
     PrayerStatus,
     PrayerUpdateKind,
     PrayerVisibility,
 )
+from membership_management.data.prayer.people import set_people, tagged_by
 from membership_management.data.prayer.queries import (
     prayer_changeable_condition,
     prayer_deletable_condition,
@@ -37,7 +37,6 @@ from membership_management.data.prayer.queries import (
 from membership_management.data.prayer.texts import MAX_NOTE_LENGTH, clean_others, validated_text
 from membership_management.data.small_groups.models import SmallGroup, SmallGroupReport
 from membership_management.data.small_groups.report_items import Segment
-from membership_management.data.small_groups.results import PersonKey, person_key
 
 
 class Loaded:
@@ -91,27 +90,6 @@ def check_visibility(visibility: PrayerVisibility, small_group_id: int | None) -
 def check_not_future(code: str, value: date, today: date) -> None:
     if value > today:
         raise PrayerInvalidError(code, f"Invalid {code}: it can't be in the future.")
-
-
-def set_people(request: PrayerRequest, people: Sequence[PersonKey]) -> None:
-    """Replace the tagged people with `people` (one row per person, the index of the text's tokens)."""
-    wanted = list(dict.fromkeys(people))
-    for row in list(request.people):
-        if person_key(row.member_id, row.guest_id) in wanted:
-            wanted.remove(person_key(row.member_id, row.guest_id))
-        else:
-            request.people.remove(row)  # delete-orphan removes the row
-    for kind, person_id in wanted:
-        request.people.append(
-            PrayerRequestPerson(
-                member_id=person_id if kind == "member" else None,
-                guest_id=person_id if kind == "guest" else None,
-            )
-        )
-
-
-def tagged_by(request: PrayerRequest) -> set[PersonKey]:
-    return {person_key(p.member_id, p.guest_id) for p in request.people}
 
 
 def create_request(
