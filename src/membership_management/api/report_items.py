@@ -12,6 +12,7 @@ from membership_management.api.schemas.small_group_reports import (
     ReportItemSchema,
     ReportSectionsInputSchema,
     ReportSectionsSchema,
+    SegmentInputSchema,
     SegmentSchema,
     TaggedPersonSchema,
     TextSegmentInputSchema,
@@ -31,11 +32,16 @@ def sections_input(sections: ReportSectionsInputSchema) -> SectionsInput:
 
 
 def _segments_input(item: ReportItemInputSchema) -> list[Segment]:
+    return segment_inputs(item.segments)
+
+
+def segment_inputs(segments: Iterable[SegmentInputSchema]) -> list[Segment]:
+    """Segments as a client sent them (report items and prayer requests alike)."""
     return [
         TextSegment(s.text)
         if isinstance(s, TextSegmentInputSchema)
         else PersonSegment((s.person.type, s.person.id))
-        for s in item.segments
+        for s in segments
     ]
 
 

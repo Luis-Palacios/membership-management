@@ -857,6 +857,11 @@ def _tagged_people(session: Session, people: Collection[PersonKey]) -> dict[Pers
     return {(row.kind, row.id): row for row in rows}
 
 
+def tagged_person_rows(session: Session, people: Collection[PersonKey]) -> dict[PersonKey, TaggedPersonRow]:
+    """`_tagged_people` for other domains that tag people the way report items do (prayer requests)."""
+    return _tagged_people(session, people)
+
+
 def _tagged_by_section(session: Session, report_id: int) -> dict[ReportSection, set[PersonKey]]:
     tagged: dict[ReportSection, set[PersonKey]] = {}
     for row in session.execute(report_tagged_people_query(report_id)):
