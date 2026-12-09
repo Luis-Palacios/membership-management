@@ -39,6 +39,7 @@ foreign key.
 | 6. Backfill migration (8 church weeks) | ✅ | `56edce2` |
 | 7. Seed, `docs/ARCHITECTURE.md`, `CLAUDE.md`, final checks | ✅ | `c8501ad` |
 | Review fixes (see *Review fixes* below) | ✅ | `2655da8` |
+| PR review fixes (see *PR review fixes (#93)* below) | ✅ | `d0e4379` |
 
 ## Layout
 
