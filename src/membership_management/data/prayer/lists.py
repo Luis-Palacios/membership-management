@@ -37,8 +37,8 @@ from membership_management.data.small_groups.services import tagged_person_rows
 Tab = Literal["praying", "answered", "needsUpdate", "all"]
 TABS: tuple[Tab, ...] = ("praying", "answered", "needsUpdate", "all")
 PAGE_SIZE = 25
-# Rule 24: the *Answered* date range is at most 2 years (tags rule 22).
-MAX_RANGE_DAYS = 731
+# Largest id Postgres `integer` holds: a cursor past it is malformed, not a 500.
+_MAX_ID = 2_147_483_647
 
 
 @dataclass(frozen=True)
@@ -115,9 +115,11 @@ def _decode(tab: Tab, cursor: str) -> tuple[date | datetime, int]:
         raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
         value, request_id = json.loads(raw)
         parsed = date.fromisoformat(value) if tab == "answered" else datetime.fromisoformat(value)
-        return parsed, int(request_id)
     except (ValueError, TypeError) as exc:
         raise PrayerInvalidError("cursor", "Invalid cursor.") from exc
+    if isinstance(request_id, bool) or not isinstance(request_id, int) or not 0 < request_id <= _MAX_ID:
+        raise PrayerInvalidError("cursor", "Invalid cursor.")
+    return parsed, request_id
 
 
 def list_requests(

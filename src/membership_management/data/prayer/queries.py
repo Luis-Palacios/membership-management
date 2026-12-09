@@ -62,7 +62,10 @@ def prayer_changeable_condition(viewer: PrayerViewer) -> ColumnElement[bool]:
 
 
 def prayer_deletable_condition(viewer: PrayerViewer) -> ColumnElement[bool]:
-    """Rule 20: only a request with no report, by the author or `prayerRequest: all`."""
+    """Rule 20: only a request with no report, by the author or `prayerRequest: all`. Deleting is a change,
+    so it needs `prayerRequest: update` too, as the route does."""
+    if not viewer.can_update:
+        return false()
     return and_(
         PrayerRequest.source_report_id.is_(None),
         true() if viewer.sees_all else PrayerRequest.author_user_id == viewer.user_id,

@@ -178,3 +178,19 @@ From the spec review of the branch (one commit, `2655da8`):
 6. **Search (rule 24).** `search_condition` removes the `@{member:id}` / `@{guest:id}` tokens in SQL
    (`regexp_replace`) before matching the text; tagged names still match as before.
 7. **Decisions only:** the praise-link check, the backfill window and the create 404, recorded above.
+
+### PR review fixes (#93)
+
+From the bot review of the PR (commit in the progress log's *PR review fixes* row):
+
+1. **Leader makes a group request Elders only.** Rule 18 lets any leader of its group change visibility,
+   so the change stays allowed (decided by the user over the bot's "author or `all` only"). It used to
+   commit and then answer 404, because the caller no longer sees it; now the PATCH answers 200 with the
+   saved request, `canChange` and `canDelete` false, and later reads are 404. staff-app then leaves the
+   request's page with a note that only elders can see it now.
+2. **`canDelete` needs `prayerRequest: update`,** as the DELETE route does, so a view-only caller is never
+   offered a delete that 403s.
+3. **Cursor id bounds.** A cursor whose id isn't a JSON integer in Postgres `integer` range (a boolean,
+   0, past 2^31−1, a string) is 422 `cursor` instead of a 500.
+4. Removed the unused `MAX_RANGE_DAYS` from `data/prayer/lists.py` (the *Answered* range is checked by
+   `timeline_services.resolve_range`).

@@ -3,6 +3,7 @@ delete, the list with its tabs and filters, and the counts."""
 
 from __future__ import annotations
 
+import base64
 from datetime import date, timedelta
 
 from prayer_support import ELDER, LEADER, NOTHING, VIEW_ONLY, PrayerRoutesTestCase, days_ago
@@ -225,12 +226,30 @@ class ChangeTest(PrayerRoutesTestCase):
         other = self.request(self.elder, group=self.g2)
         self.assertEqual(403, self.client.delete(f"/prayer-requests/{other.id}").status_code)
 
+    def test_a_leader_who_makes_a_group_request_elders_only_gets_it_back_once_read_only(self) -> None:
+        request = self.request(self.elder, group=self.g2)
+        self.as_(self.luis, LEADER)
+        response = self.client.patch(f"/prayer-requests/{request.id}", json={"visibility": "private"})
+        self.assertEqual(200, response.status_code, response.text)
+        body = response.json()
+        self.assertEqual("private", body["visibility"])
+        self.assertFalse(body["canChange"])
+        self.assertFalse(body["canDelete"])
+        self.db.expire_all()
+        self.assertEqual(PrayerVisibility.PRIVATE, self.written(request.id).visibility)
+        self.assertEqual(404, self.client.get(f"/prayer-requests/{request.id}").status_code)
+
     def test_viewing_alone_cannot_change(self) -> None:
         request = self.request(self.lena)
         self.as_(self.lena, VIEW_ONLY)
         self.assertEqual(
             403, self.client.patch(f"/prayer-requests/{request.id}", json={"others": "x"}).status_code
         )
+
+    def test_viewing_alone_is_never_offered_delete(self) -> None:
+        request = self.request(self.lena)
+        self.as_(self.lena, VIEW_ONLY)
+        self.assertFalse(self.client.get(f"/prayer-requests/{request.id}").json()["canDelete"])
 
     def test_the_author_deletes_with_the_updates(self) -> None:
         self.as_(self.lena, LEADER)
@@ -358,6 +377,13 @@ class ListTest(PrayerRoutesTestCase):
 
     def test_a_bad_cursor_is_a_422(self) -> None:
         self.assertEqual(422, self.client.get("/prayer-requests?cursor=nonsense").status_code)
+
+    def test_a_cursor_id_that_is_not_a_postgres_integer_is_a_422(self) -> None:
+        for request_id in ("true", "0", str(10**20), '"7"'):
+            raw = f'["2026-12-01T00:00:00+00:00", {request_id}]'.encode()
+            cursor = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+            response = self.client.get(f"/prayer-requests?tab=praying&cursor={cursor}")
+            self.assertEqual((422, "cursor"), (response.status_code, response.json()["code"]), request_id)
 
     def test_the_answered_tab_pages_by_answered_on(self) -> None:
         today = church_today()

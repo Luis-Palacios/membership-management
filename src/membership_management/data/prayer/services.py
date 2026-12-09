@@ -165,7 +165,13 @@ def update_request(
             data={"from": previous.value, "to": request.visibility.value},
         )
     session.commit()
-    return load_visible(session, viewer, request_id)
+    try:
+        return load_visible(session, viewer, request_id)
+    except PrayerNotFoundError:
+        # Rule 18: a group's leader who didn't write it may make it `private` (Elders only), which takes it
+        # out of their own sight. The change is saved, so they get it back once, read-only, not a 404.
+        session.refresh(request)
+        return Loaded(request, can_change=False, can_delete=False)
 
 
 def delete_request(session: Session, viewer: PrayerViewer, request_id: int) -> None:
