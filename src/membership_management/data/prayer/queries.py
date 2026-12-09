@@ -20,6 +20,8 @@ from membership_management.data.small_groups.models import SmallGroup
 
 # Rule 15: a `praying` request with no activity for 8 weeks needs an update.
 NEEDS_UPDATE_DAYS = 56
+# A stored tag, `@{member:12}` or `@{guest:3}` (POSIX regex for Postgres).
+TAG_REGEX = r"@\{(member|guest):[0-9]+\}"
 
 
 def prayer_visible_condition(viewer: PrayerViewer) -> ColumnElement[bool]:
@@ -92,7 +94,10 @@ def needs_update_condition(cutoff: datetime) -> ColumnElement[bool]:
 def search_condition(text: str) -> ColumnElement[bool]:
     """Rule 24: the request's text or the name of someone tagged in it, ignoring case and accents."""
     escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    in_text = func.unaccent(PrayerRequest.text).ilike(func.unaccent(f"%{escaped}%"), escape="\\")
+    # The stored text holds `@{member:id}` tokens, not names: search the words around them only, so
+    # "member" doesn't match every request that tags someone. Tagged people match by name below.
+    plain_text = func.regexp_replace(PrayerRequest.text, TAG_REGEX, "", "g")
+    in_text = func.unaccent(plain_text).ilike(func.unaccent(f"%{escaped}%"), escape="\\")
     member_tagged = exists().where(
         PrayerRequestPerson.prayer_request_id == PrayerRequest.id,
         PrayerRequestPerson.member_id == Member.id,

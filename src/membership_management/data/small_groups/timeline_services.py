@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 from typing import NamedTuple
 
 from sqlalchemy import exists, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from membership_management.data.care.access_rules import CareLogViewer
 from membership_management.data.care.case_services import care_query
@@ -295,11 +295,20 @@ def _prayer_source(session: Session, request: _TimelineRequest) -> _SourceResult
         == person_id,
     )
     viewer = request.prayer_viewer
-    query = select(
-        PrayerRequest,
-        prayer_changeable_condition(viewer).label("can_change"),
-        prayer_deletable_condition(viewer).label("can_delete"),
-    ).where(prayer_visible_condition(viewer), tagged)
+    query = (
+        select(
+            PrayerRequest,
+            prayer_changeable_condition(viewer).label("can_change"),
+            prayer_deletable_condition(viewer).label("can_delete"),
+        )
+        # What the row's schema reads, so a long list costs no query per request.
+        .options(
+            joinedload(PrayerRequest.small_group),
+            joinedload(PrayerRequest.author),
+            joinedload(PrayerRequest.source_report),
+        )
+        .where(prayer_visible_condition(viewer), tagged)
+    )
     if request.small_group_id is not None:
         query = query.where(PrayerRequest.small_group_id == request.small_group_id)
     found = [(r[0], bool(r[1]), bool(r[2])) for r in session.execute(query)]

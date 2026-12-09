@@ -293,6 +293,16 @@ class ListTest(PrayerRoutesTestCase):
         self.db.flush()
         self.assertEqual(set(), self.ids("needsUpdate"))
 
+    def test_search_ignores_the_stored_tag_tokens(self) -> None:
+        tagged = self.request(self.luis, text=f"For @{{member:{self.pia.id}}} today", tagged=[self.pia])
+        words = self.request(self.luis, text="Every member of the church")
+        self.assertEqual({words.id}, self.ids("all", "&q=member"))
+        self.assertEqual(set(), self.ids("all", "&q=guest"))
+        self.assertEqual(set(), self.ids("all", f"&q={self.pia.id}"))
+        # The words around the tag, and the tagged person's name, still match.
+        self.assertEqual({tagged.id}, self.ids("all", "&q=today"))
+        self.assertEqual({tagged.id}, self.ids("all", "&q=pia"))
+
     def test_filters_group_no_group_mine_and_search(self) -> None:
         in_g1 = self.request(self.lena, group=self.g1, text="For rain")
         in_g2 = self.request(self.luis, group=self.g2, text="For work")

@@ -38,6 +38,7 @@ foreign key.
 | 5. Person timeline kind `prayerRequest` | ✅ | `348eca1` |
 | 6. Backfill migration (8 church weeks) | ✅ | `56edce2` |
 | 7. Seed, `docs/ARCHITECTURE.md`, `CLAUDE.md`, final checks | ✅ | `c8501ad` |
+| Review fixes (see *Review fixes* below) | ✅ | `REVIEWFIX` |
 
 ## Layout
 
@@ -130,17 +131,25 @@ No rule of the spec was reopened. What the spec left open, and what differs from
   group's request).
 - **Author without an account.** `author_user_id` is `""` when the submitting member has no `user_id`
   (the column is NOT NULL, the member id is the real author); the backfill does the same.
-- **Who writes the sync.** On an edit the editor is the author of any new request and of the `unlinked`
-  event; on a submit it is the submitter; deleting a report passes the deleting caller's member id.
+- **Who writes the sync.** The author of a new request is whoever submitted the report (rule 5), also
+  when someone else edits it; the editor (or the deleting caller) is only the actor named on the
+  `created` and `unlinked` events.
 - **`prayerRequestId` echo (rule 21).** Sent back only when the caller has `smallGroupReports: update`
   and the group is open; the shared endpoint never sends it. `prayerRequest` (the pill) goes to anyone
   who can open the request.
 - **Timeline (rule 27).** Picking a group keeps that group's requests (church requests are hidden then,
   as for the care sources); the `groups` list is still built from reports only. Order on one date:
   status, care log, care, prayer request, reports.
-- **Backfill window (rule 11).** "8 church weeks before the deploy" is: from the Sunday 8 weeks before
-  the current church week's Sunday, through today (church date, `CHURCH_TIMEZONE` read from the
-  environment, default Managua). `downgrade()` does nothing (the previous downgrade drops the tables).
+- **Backfill window (rule 11).** "8 church weeks before the deploy" is the current, partial church week
+  plus the 8 full weeks before it: from the Sunday 8 weeks before the current week's Sunday, through
+  today (church date, `CHURCH_TIMEZONE` read from the environment, default Managua). An item whose report
+  has neither `submitted_by_member_id` nor `started_by_member_id` is skipped (no author to give).
+  `downgrade()` does nothing (the previous downgrade drops the tables).
+- **Praise link check vs rule 19.** A praise item's `prayerRequestId` is checked against the report's
+  group only, not against what the caller may open. Deliberate: a re-save of a report keeps working after
+  the request went private, and the check reveals only that an id exists in the leader's own group.
+- **Create into an unreachable group.** `POST /prayer-requests` answers 404 "Small group not found." for a
+  group the caller can't add requests for (as for a group that doesn't exist).
 - **Plumbing.** `tagged_person_rows` (small_groups services) and `segment_inputs` (`api/report_items.py`)
   were made public, `set_people` / `tagged_by` live in `data/prayer/people.py` (so `report_sync.py` never
   imports `prayer.services`), and `PrayerRequestRefSchema` is in `api/schemas/prayer_ref.py` to avoid an
@@ -149,3 +158,23 @@ No rule of the spec was reopened. What the spec left open, and what differs from
   branch; `uv run alembic heads` raises `NameError` on `op.f` in `ecbadacc8044` (`upgrade`, `check` and
   `downgrade` work). Stages 1 to 3 are co-authored `Claude Opus 5.5`, 4 onwards `Claude Sonnet 5.5`, as the
   attribution instruction changed.
+
+### Review fixes
+
+From the spec review of the branch (one commit, `REVIEWFIX`):
+
+1. **Sync race (rule 9).** Both reads of a report's requests in `report_sync.py` (`_locked_owned`, used by
+   the edit sync and the report delete) are `FOR UPDATE` and re-read the rows, so a note, *Still praying*
+   or status change in flight (they lock the request first) finishes before "untouched" is decided.
+2. **Status transitions (rule 12).** Only `praying` goes to `answered` or `closed`; from `answered` or
+   `closed`, answered / closed again is 409 `status` ("Pray again first: only a request still being
+   prayed for can be marked answered or no longer needed."). Tests for each refused transition.
+3. **N+1.** The open list and the timeline's prayer source eager-load `small_group`, `author` and
+   `source_report`. No query-count test: the repo has no pattern for one.
+4. **Meeting date (rule 5).** The sync sets `requested_on` to the report's meeting date on every matched
+   request. An answered request whose `answered_on` is before the new date keeps its `requested_on`, so
+   `answered_on >= requested_on` holds.
+5. **Author on edit.** See *Who writes the sync* above.
+6. **Search (rule 24).** `search_condition` removes the `@{member:id}` / `@{guest:id}` tokens in SQL
+   (`regexp_replace`) before matching the text; tagged names still match as before.
+7. **Decisions only:** the praise-link check, the backfill window and the create 404, recorded above.

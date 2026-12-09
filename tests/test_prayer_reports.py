@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import TYPE_CHECKING, Any
 
 from prayer_support import ELDER, LEADER, PrayerRoutesTestCase
@@ -225,6 +226,41 @@ class EditTest(ReportRoutesTestCase):
         requests = self.requests_of(report["id"])
         self.assertEqual(["One", "Two", "Three"], [r.text for r in requests])
         self.assertEqual("user-lena", requests[2].author_user_id)
+
+    def test_moving_the_meeting_moves_its_requests_asked_on_date(self) -> None:
+        report = self.edited(
+            self.meeting, meeting_date="2026-11-26", prayer=[{**text("One"), "prayerRequestId": self.ids[0]}]
+        )
+        self.assertEqual("2026-11-26", report["meetingDate"])
+        self.assertEqual(date(2026, 11, 26), self.written(self.ids[0]).requested_on)
+        # An item without its id is matched by text and follows too.
+        self.edited(report, meeting_date="2026-11-19", prayer=[text("One")])
+        self.assertEqual(date(2026, 11, 19), self.written(self.ids[0]).requested_on)
+
+    def test_an_answered_request_keeps_its_date_when_the_meeting_moves_past_the_answer(self) -> None:
+        self.client.post(
+            f"/prayer-requests/{self.ids[0]}/status",
+            json={"status": "answered", "answerKind": "asAsked", "answer": "Yes", "answeredOn": "2026-12-04"},
+        )
+        keep = [
+            {**text("One"), "prayerRequestId": self.ids[0]},
+            {**text("Two"), "prayerRequestId": self.ids[1]},
+        ]
+        self.edited(self.meeting, meeting_date="2026-12-08", prayer=keep)
+        self.assertEqual(date(2026, 12, 3), self.written(self.ids[0]).requested_on)  # answered on the 4th
+        self.assertEqual(date(2026, 12, 8), self.written(self.ids[1]).requested_on)
+
+    def test_a_request_added_by_someone_elses_edit_is_authored_by_the_submitter(self) -> None:
+        self.as_(self.elder, ELDER)
+        report = self.edited(self.meeting, prayer=[*self.prayer(self.meeting), text("Three")])
+        added = self.requests_of(report["id"])[2]
+        self.assertEqual((self.lena.id, "user-lena"), (added.author_member_id, added.author_user_id))
+        # The event names who made the edit.
+        self.db.expire_all()
+        created = self.db.scalars(
+            select(PrayerRequestUpdate).where(PrayerRequestUpdate.prayer_request_id == added.id)
+        ).one()
+        self.assertEqual(self.elder.id, created.author_member_id)
 
     def test_a_removed_untouched_item_deletes_its_request(self) -> None:
         report = self.edited(self.meeting, prayer=[{**text("One"), "prayerRequestId": self.ids[0]}])

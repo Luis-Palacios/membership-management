@@ -215,6 +215,12 @@ def change_status(
     the answer or the note, and the change counts as activity (rule 15)."""
     loaded = load_visible(session, viewer, request_id, lock=True)
     request = require_change(loaded)
+    if change.status != PrayerStatus.PRAYING and request.status != PrayerStatus.PRAYING:
+        raise PrayerConflictError(
+            "status",
+            "Pray again first: only a request still being prayed for can be marked answered "
+            "or no longer needed.",
+        )
     data: dict[str, Any] = {"status": change.status.value}
     text: str | None
     if change.status == PrayerStatus.ANSWERED:
@@ -337,7 +343,11 @@ def open_requests(
             prayer_changeable_condition(viewer).label("can_change"),
             prayer_deletable_condition(viewer).label("can_delete"),
         )
-        .options(joinedload(PrayerRequest.small_group), joinedload(PrayerRequest.author))
+        .options(
+            joinedload(PrayerRequest.small_group),
+            joinedload(PrayerRequest.author),
+            joinedload(PrayerRequest.source_report),
+        )
         .where(
             prayer_visible_condition(viewer),
             PrayerRequest.small_group_id == small_group_id,

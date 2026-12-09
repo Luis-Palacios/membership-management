@@ -89,11 +89,30 @@ class StatusTest(PrayerRoutesTestCase):
         response = self.status(status="praying")
         self.assertEqual(409, response.status_code)
 
-    def test_closed_then_answered(self) -> None:
-        self.status(status="closed")
+    def test_closed_then_pray_again_then_answered(self) -> None:
+        self.status(status="closed", note="Not needed")
+        self.assertEqual(200, self.status(status="praying").status_code)
         response = self.status(status="answered", answerKind="asAsked", answer="Yes")
         self.assertEqual(200, response.status_code)
         self.assertIsNone(response.json()["closedNote"])
+
+    def test_only_a_praying_request_can_be_answered_or_closed(self) -> None:
+        # Rule 12: praying -> answered | closed, and answered | closed -> praying; nothing else.
+        answered = {"status": "answered", "answerKind": "asAsked", "answer": "Yes"}
+        for first, second in (
+            ({"status": "closed"}, answered),
+            (answered, {"status": "closed"}),
+            (answered, answered),
+            ({"status": "closed"}, {"status": "closed"}),
+        ):
+            with self.subTest(first=first["status"], second=second["status"]):
+                self.assertEqual(200, self.status(**first).status_code)
+                response = self.status(**second)
+                self.assertEqual(409, response.status_code, response.text)
+                self.assertEqual("status", response.json()["code"])
+                self.assertIn("Pray again first", response.json()["detail"])
+                self.assertEqual(first["status"], self.written(self.item.id).status.value)
+                self.assertEqual(200, self.status(status="praying").status_code)
 
     def test_only_who_can_change_it_changes_the_status(self) -> None:
         other = self.request(self.luis, group=self.g2)
