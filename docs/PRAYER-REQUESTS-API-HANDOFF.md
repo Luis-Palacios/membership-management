@@ -38,7 +38,7 @@ foreign key.
 | 5. Person timeline kind `prayerRequest` | ✅ | `348eca1` |
 | 6. Backfill migration (8 church weeks) | ✅ | `56edce2` |
 | 7. Seed, `docs/ARCHITECTURE.md`, `CLAUDE.md`, final checks | ✅ | `c8501ad` |
-| Review fixes (see *Review fixes* below) | ✅ | `REVIEWFIX` |
+| Review fixes (see *Review fixes* below) | ✅ | `2655da8` |
 
 ## Layout
 
@@ -161,7 +161,7 @@ No rule of the spec was reopened. What the spec left open, and what differs from
 
 ### Review fixes
 
-From the spec review of the branch (one commit, `REVIEWFIX`):
+From the spec review of the branch (one commit, `2655da8`):
 
 1. **Sync race (rule 9).** Both reads of a report's requests in `report_sync.py` (`_locked_owned`, used by
    the edit sync and the report delete) are `FOR UPDATE` and re-read the rows, so a note, *Still praying*
