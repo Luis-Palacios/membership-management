@@ -8,22 +8,29 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
+from membership_management.api.access import draft_viewer, report_visible_to
 from membership_management.api.church_time import church_today
 from membership_management.api.coded_errors import CodedHTTPError
 from membership_management.api.config import api_settings
 from membership_management.api.dependencies import MembersSessionDep
 from membership_management.api.jwt_auth import get_current_claims, require_permission
 from membership_management.api.prayer_access import PrayerContext, PrayerContextDep
-from membership_management.api.prayer_requests import detail_schema, row_schemas
+from membership_management.api.prayer_requests import detail_schema, row_schemas, stream_schemas
 from membership_management.api.rate_limit import default_user_rate_limit
 from membership_management.api.report_items import segment_inputs
 from membership_management.api.schemas.prayer_requests import (
     PrayerCountsSchema,
+    PrayerOpenListSchema,
+    PrayerOpenRowSchema,
+    PrayerPrayedBodySchema,
     PrayerRequestCreateSchema,
     PrayerRequestDetailSchema,
     PrayerRequestListSchema,
     PrayerRequestPatchSchema,
+    PrayerStatusBodySchema,
+    PrayerStreamItemSchema,
     PrayerTab,
+    PrayerUpdateBodySchema,
 )
 from membership_management.data.prayer.errors import (
     PrayerConflictError,
@@ -45,9 +52,16 @@ from membership_management.data.prayer.queries import needs_update_cutoff
 from membership_management.data.prayer.services import (
     Loaded,
     NewPrayerRequest,
+    StatusChange,
+    add_note,
+    change_status,
     create_request,
+    delete_note,
     delete_request,
+    edit_note,
     load_visible,
+    open_requests,
+    still_praying,
     update_request,
 )
 from membership_management.data.prayer.texts import TEXT_ERRORS
@@ -56,6 +70,7 @@ from membership_management.data.small_groups.services import (
     ReportItemsLimitError,
     ReportItemTooLongError,
     UnknownTagError,
+    get_report,
 )
 from membership_management.data.small_groups.timeline_services import TimelineRangeError, resolve_range
 
@@ -70,6 +85,7 @@ _can_update = Depends(require_permission("prayerRequest", "update"))
 
 _NOT_FOUND = "Prayer request not found."
 _LINK_DETAIL = "Link your account to a member to add a prayer request."
+_LINK_TO_CHANGE = "Link your account to a member to change a prayer request."
 
 
 def linked_member(ctx: PrayerContext, detail: str = _LINK_DETAIL) -> None:
@@ -254,7 +270,7 @@ def get_prayer_request(
 def patch_prayer_request(
     request_id: int, body: PrayerRequestPatchSchema, db: MembersSessionDep, ctx: PrayerContextDep
 ) -> PrayerRequestDetailSchema:
-    linked_member(ctx, "Link your account to a member to change a prayer request.")
+    linked_member(ctx, _LINK_TO_CHANGE)
     today = church_today()
     changes: dict[str, object] = {}
     sent = body.model_fields_set
@@ -271,6 +287,134 @@ def patch_prayer_request(
     except _DOMAIN_ERRORS as exc:
         raise http_error(exc) from exc
     return detail_schema(db, ctx, _one(db, loaded, today))
+
+
+@router.post(
+    "/prayer-requests/{request_id}/status",
+    name="change_prayer_request_status",
+    description=(
+        "Answered (answerKind, answer, answeredOn), no longer needed (note) or pray again (note); "
+        "422 answer / answered_on"
+    ),
+    dependencies=[_can_view, _can_update],
+)
+def post_prayer_request_status(
+    request_id: int, body: PrayerStatusBodySchema, db: MembersSessionDep, ctx: PrayerContextDep
+) -> PrayerRequestDetailSchema:
+    linked_member(ctx, _LINK_TO_CHANGE)
+    today = church_today()
+    try:
+        loaded = change_status(
+            db,
+            ctx.viewer,
+            request_id,
+            StatusChange(
+                status=body.status,
+                answer_kind=body.answer_kind,
+                answer=body.answer,
+                answered_on=body.answered_on,
+                note=body.note,
+            ),
+            today=today,
+        )
+    except _DOMAIN_ERRORS as exc:
+        raise http_error(exc) from exc
+    return detail_schema(db, ctx, _one(db, loaded, today))
+
+
+@router.post(
+    "/prayer-requests/{request_id}/prayed",
+    name="pray_again_for_prayer_request",
+    description="Still praying at this report's meeting: once per report, a second press changes nothing",
+    dependencies=[_can_view, _can_update],
+)
+def post_prayer_request_prayed(
+    request_id: int, body: PrayerPrayedBodySchema, db: MembersSessionDep, ctx: PrayerContextDep
+) -> PrayerRequestDetailSchema:
+    linked_member(ctx, _LINK_TO_CHANGE)
+    scope = ctx.group_scope
+    report = get_report(db, body.report_id, None)
+    if scope is None or report is None or not report_visible_to(report, scope, draft_viewer(db, scope)):
+        raise HTTPException(status_code=404, detail=f"Small group report with ID {body.report_id} not found.")
+    today = church_today()
+    try:
+        loaded = still_praying(db, ctx.viewer, request_id, report)
+    except _DOMAIN_ERRORS as exc:
+        raise http_error(exc) from exc
+    return detail_schema(db, ctx, _one(db, loaded, today))
+
+
+@router.post(
+    "/prayer-requests/{request_id}/updates",
+    name="add_prayer_request_update",
+    description="A dated plain-text note on the request, newest first",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[_can_view, _can_update],
+)
+def post_prayer_request_update(
+    request_id: int, body: PrayerUpdateBodySchema, db: MembersSessionDep, ctx: PrayerContextDep
+) -> PrayerStreamItemSchema:
+    linked_member(ctx, _LINK_TO_CHANGE)
+    try:
+        update = add_note(db, ctx.viewer, request_id, body.text)
+    except _DOMAIN_ERRORS as exc:
+        raise http_error(exc) from exc
+    return stream_schemas(ctx, [update])[0]
+
+
+@router.patch(
+    "/prayer-request-updates/{update_id}",
+    name="edit_prayer_request_update",
+    description="Edit your own note (sets editedAt); events are never edited",
+    dependencies=[_can_view, _can_update],
+)
+def patch_prayer_request_update(
+    update_id: int, body: PrayerUpdateBodySchema, db: MembersSessionDep, ctx: PrayerContextDep
+) -> PrayerStreamItemSchema:
+    try:
+        update = edit_note(db, ctx.viewer, update_id, body.text)
+    except _DOMAIN_ERRORS as exc:
+        raise http_error(exc) from exc
+    return stream_schemas(ctx, [update])[0]
+
+
+@router.delete(
+    "/prayer-request-updates/{update_id}",
+    name="delete_prayer_request_update",
+    description="Delete your own note",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[_can_view, _can_update],
+)
+def delete_prayer_request_update(update_id: int, db: MembersSessionDep, ctx: PrayerContextDep) -> Response:
+    try:
+        delete_note(db, ctx.viewer, update_id)
+    except _DOMAIN_ERRORS as exc:
+        raise http_error(exc) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/small-groups/{small_group_id}/prayer-requests/open",
+    name="list_open_prayer_requests",
+    description="The report form's Still praying for list: the group's praying requests the caller can see",
+    dependencies=[_can_view],
+)
+def get_open_prayer_requests(
+    small_group_id: int,
+    db: MembersSessionDep,
+    ctx: PrayerContextDep,
+    report_id: Annotated[int | None, Query(alias="reportId")] = None,
+) -> PrayerOpenListSchema:
+    if ctx.group_scope is None or not ctx.group_scope.includes(small_group_id):
+        raise HTTPException(status_code=404, detail=f"Small group with ID {small_group_id} not found.")
+    found, prayed = open_requests(db, ctx.viewer, small_group_id, report_id=report_id)
+    rows = build_rows(db, found, _cutoff(church_today()))
+    return PrayerOpenListSchema(
+        items=[
+            PrayerOpenRowSchema(**schema.model_dump(), prayed_on_this_report=schema.id in prayed)
+            for schema in row_schemas(db, ctx, rows)
+        ]
+    )
 
 
 @router.delete(

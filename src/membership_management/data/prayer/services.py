@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session, joinedload
 
 from membership_management.data.prayer.access_rules import PrayerViewer
 from membership_management.data.prayer.errors import (
@@ -17,11 +17,15 @@ from membership_management.data.prayer.errors import (
     PrayerGroupNotFoundError,
     PrayerInvalidError,
     PrayerNotFoundError,
+    PrayerUpdateNotFoundError,
 )
-from membership_management.data.prayer.events import add_update
+from membership_management.data.prayer.events import add_update, touch
 from membership_management.data.prayer.models import (
+    PrayerAnswerKind,
     PrayerRequest,
     PrayerRequestPerson,
+    PrayerRequestUpdate,
+    PrayerStatus,
     PrayerUpdateKind,
     PrayerVisibility,
 )
@@ -30,8 +34,8 @@ from membership_management.data.prayer.queries import (
     prayer_deletable_condition,
     prayer_visible_condition,
 )
-from membership_management.data.prayer.texts import clean_others, validated_text
-from membership_management.data.small_groups.models import SmallGroup
+from membership_management.data.prayer.texts import MAX_NOTE_LENGTH, clean_others, validated_text
+from membership_management.data.small_groups.models import SmallGroup, SmallGroupReport
 from membership_management.data.small_groups.report_items import Segment
 from membership_management.data.small_groups.results import PersonKey, person_key
 
@@ -199,3 +203,184 @@ def delete_request(session: Session, viewer: PrayerViewer, request_id: int) -> N
         raise PrayerForbiddenError("Only its author can delete this prayer request.")
     session.delete(request)
     session.commit()
+
+
+@dataclass(frozen=True)
+class StatusChange:
+    """`POST /prayer-requests/{id}/status` (rule 12)."""
+
+    status: PrayerStatus
+    answer_kind: PrayerAnswerKind | None = None
+    answer: str | None = None
+    answered_on: date | None = None
+    note: str | None = None
+
+
+def _clean_text(code: str, text: str | None, *, required: bool) -> str | None:
+    """A note or an answer: whitespace trimmed, 1 to 2000 characters (blank is none when optional)."""
+    value = text.strip() if text else ""
+    if not value:
+        if required:
+            raise PrayerInvalidError(code, f"Invalid {code}: it can't be empty.")
+        return None
+    if len(value) > MAX_NOTE_LENGTH:
+        raise PrayerInvalidError(code, f"Invalid {code}: it can be up to 2000 characters.")
+    return value
+
+
+def change_status(
+    session: Session, viewer: PrayerViewer, request_id: int, change: StatusChange, *, today: date
+) -> Loaded:
+    """Rule 12. `praying` goes to `answered` or `closed`, and any of them back to `praying` (*Pray again*)
+    with an optional note. *Answered* needs the kind, the answer (422 `answer`) and `answered_on`
+    (default today; 422 `answered_on` when in the future or before `requested_on`). The event carries
+    the answer or the note, and the change counts as activity (rule 15)."""
+    loaded = load_visible(session, viewer, request_id, lock=True)
+    request = require_change(loaded)
+    data: dict[str, Any] = {"status": change.status.value}
+    text: str | None
+    if change.status == PrayerStatus.ANSWERED:
+        if change.answer_kind is None or not (change.answer and change.answer.strip()):
+            raise PrayerInvalidError(
+                "answer", "Invalid answer: say how God answered (as asked or in another way) and write it."
+            )
+        text = _clean_text("answer", change.answer, required=True)
+        answered_on = change.answered_on or today
+        check_not_future("answered_on", answered_on, today)
+        if answered_on < request.requested_on:
+            raise PrayerInvalidError(
+                "answered_on", "Invalid answered_on: it can't be before the request was made."
+            )
+        request.answer_kind, request.answer, request.answered_on = change.answer_kind, text, answered_on
+        request.closed_note = None
+        data |= {"answerKind": change.answer_kind.value, "answeredOn": answered_on.isoformat()}
+    else:
+        if change.status == PrayerStatus.PRAYING and request.status == PrayerStatus.PRAYING:
+            raise PrayerConflictError("status", "This prayer request is already being prayed for.")
+        text = _clean_text("note", change.note, required=False)
+        request.answer_kind = request.answer = request.answered_on = None
+        request.closed_note = text if change.status == PrayerStatus.CLOSED else None
+    request.status = change.status
+    add_update(
+        session, request, PrayerUpdateKind.STATUS_CHANGED, member_id=viewer.member_id, text=text, data=data
+    )
+    touch(request)
+    session.commit()
+    return load_visible(session, viewer, request_id)
+
+
+def still_praying(
+    session: Session, viewer: PrayerViewer, request_id: int, report: SmallGroupReport
+) -> Loaded:
+    """*Still praying* at a meeting (rule 16): a `prayed` event with the report's meeting date, once per
+    report (pressing it again changes nothing). Only for a `praying` request of the report's group, and
+    a held report. The caller has checked that the report is theirs to see."""
+    loaded = load_visible(session, viewer, request_id, lock=True)
+    request = require_change(loaded)
+    if not report.held or request.small_group_id is None or request.small_group_id != report.small_group_id:
+        raise PrayerInvalidError(
+            "report", "Invalid report: it must be a meeting of the request's small group."
+        )
+    if request.status != PrayerStatus.PRAYING:
+        raise PrayerConflictError("status", "Only a request still being prayed for can be prayed again.")
+    already = session.scalar(
+        select(PrayerRequestUpdate.id).where(
+            PrayerRequestUpdate.prayer_request_id == request.id,
+            PrayerRequestUpdate.kind == PrayerUpdateKind.PRAYED,
+            PrayerRequestUpdate.data["reportId"].astext == str(report.id),
+        )
+    )
+    if already is None:
+        add_update(
+            session,
+            request,
+            PrayerUpdateKind.PRAYED,
+            member_id=viewer.member_id,
+            data={"reportId": report.id, "meetingDate": report.meeting_date.isoformat()},
+        )
+        touch(request)
+        session.commit()
+    return load_visible(session, viewer, request_id)
+
+
+def add_note(session: Session, viewer: PrayerViewer, request_id: int, text: str) -> PrayerRequestUpdate:
+    """Rule 13: a dated note, newest first on the stream; it counts as activity."""
+    loaded = load_visible(session, viewer, request_id, lock=True)
+    request = require_change(loaded)
+    value = _clean_text("text", text, required=True)
+    update = add_update(session, request, PrayerUpdateKind.NOTE, member_id=viewer.member_id, text=value)
+    touch(request)
+    session.commit()
+    return update
+
+
+def _own_note(session: Session, viewer: PrayerViewer, update_id: int) -> PrayerRequestUpdate:
+    """The note, locked, when it is on a request the caller can open (else 404) and is theirs (else 403:
+    events are never edited, and only an author edits or deletes their own, rule 13)."""
+    update = session.scalars(
+        select(PrayerRequestUpdate)
+        .join(PrayerRequest, PrayerRequest.id == PrayerRequestUpdate.prayer_request_id)
+        .where(PrayerRequestUpdate.id == update_id, prayer_visible_condition(viewer))
+        .with_for_update(of=PrayerRequestUpdate)
+    ).one_or_none()
+    if update is None:
+        raise PrayerUpdateNotFoundError
+    if (
+        update.kind != PrayerUpdateKind.NOTE
+        or viewer.member_id is None
+        or update.author_member_id != viewer.member_id
+    ):
+        raise PrayerForbiddenError("Only its author can change this update.")
+    return update
+
+
+def edit_note(session: Session, viewer: PrayerViewer, update_id: int, text: str) -> PrayerRequestUpdate:
+    update = _own_note(session, viewer, update_id)
+    update.text = _clean_text("text", text, required=True)
+    update.edited_at = func.now()
+    session.commit()
+    return update
+
+
+def delete_note(session: Session, viewer: PrayerViewer, update_id: int) -> None:
+    session.delete(_own_note(session, viewer, update_id))
+    session.commit()
+
+
+def open_requests(
+    session: Session, viewer: PrayerViewer, small_group_id: int, *, report_id: int | None
+) -> tuple[list[tuple[PrayerRequest, bool, bool]], set[int]]:
+    """The report form's list (rule 16): the group's `praying` requests the viewer can see, newest first,
+    without the ones this report created. Also the ids among them already marked *Still praying* on
+    this report."""
+    query = (
+        select(
+            PrayerRequest,
+            prayer_changeable_condition(viewer).label("can_change"),
+            prayer_deletable_condition(viewer).label("can_delete"),
+        )
+        .options(joinedload(PrayerRequest.small_group), joinedload(PrayerRequest.author))
+        .where(
+            prayer_visible_condition(viewer),
+            PrayerRequest.small_group_id == small_group_id,
+            PrayerRequest.status == PrayerStatus.PRAYING,
+        )
+        .order_by(PrayerRequest.requested_on.desc(), PrayerRequest.id.desc())
+    )
+    if report_id is not None:
+        query = query.where(
+            or_(PrayerRequest.source_report_id.is_(None), PrayerRequest.source_report_id != report_id)
+        )
+    found = [(row[0], bool(row[1]), bool(row[2])) for row in session.execute(query).all()]
+    prayed: set[int] = set()
+    if report_id is not None and found:
+        prayed = set(
+            session.scalars(
+                select(PrayerRequestUpdate.prayer_request_id).where(
+                    PrayerRequestUpdate.prayer_request_id.in_([r.id for r, _, _ in found]),
+                    PrayerRequestUpdate.kind == PrayerUpdateKind.PRAYED,
+                    PrayerRequestUpdate.data["reportId"].astext == str(report_id),
+                )
+            )
+        )
+    return found, prayed

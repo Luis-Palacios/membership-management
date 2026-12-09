@@ -146,10 +146,16 @@ class PrayerRequestRefSchema(CamelModel):
     answer_kind: PrayerAnswerKind | None
 
 
-class PrayerOpenListSchema(CamelModel):
-    """The report form's *Still praying for* list (rule 16)."""
+class PrayerOpenRowSchema(PrayerRequestRowSchema):
+    # *Still praying* is already recorded for the report the form is on (pressing it again does nothing).
+    prayed_on_this_report: bool
 
-    items: list[PrayerRequestRowSchema]
+
+class PrayerOpenListSchema(CamelModel):
+    """The report form's *Still praying for* list (rule 16): the group's `praying` requests the caller can
+    see, newest first, without the ones this report created."""
+
+    items: list[PrayerOpenRowSchema]
 
 
 PrayerTab = Literal["praying", "answered", "needsUpdate", "all"]

@@ -18,6 +18,7 @@ from membership_management.data.prayer.models import (
     PrayerStatus,
     PrayerVisibility,
 )
+from membership_management.data.small_groups.models import ReportStatus, SmallGroupReport
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -109,6 +110,30 @@ class PrayerRoutesTestCase(CareDbTestCase):
         self.db.add(request)
         self.db.flush()
         return request
+
+    def report(
+        self,
+        group: SmallGroup,
+        meeting_date: date = date(2026, 12, 3),
+        *,
+        by: Member | None = None,
+        held: bool = True,
+        draft: bool = False,
+    ) -> SmallGroupReport:
+        """A report written directly, with no attendance and no items."""
+        member = by or self.lena
+        report = SmallGroupReport(
+            small_group_id=group.id,
+            meeting_date=meeting_date,
+            held=held,
+            status=ReportStatus.DRAFT if draft else ReportStatus.SUBMITTED,
+            started_by_member_id=member.id,
+            submitted_by_member_id=None if draft else member.id,
+            submitted_at=None if draft else datetime.now(UTC),
+        )
+        self.db.add(report)
+        self.db.flush()
+        return report
 
     def post_request(self, **overrides: object) -> Response:
         body: dict[str, object] = {

@@ -32,7 +32,7 @@ foreign key.
 | Stage | Status | Commit |
 | --- | --- | --- |
 | 1. Tables, models, schema migration, `prayer_request_id` on report items | ✅ | `cc41638` |
-| 2. Access function, add / read / edit / delete, list and counts | pending | |
+| 2. Access function, add / read / edit / delete, list and counts | ✅ | `fbfd159` |
 | 3. Status, updates, *Still praying*, the stream, the form's open list | pending | |
 | 4. Reports: link validation, sync on submit / edit / delete, `ReportItemSchema` | pending | |
 | 5. Person timeline kind `prayerRequest` | pending | |
