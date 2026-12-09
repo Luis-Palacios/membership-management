@@ -28,6 +28,11 @@ class SmallGroupReportItem(MemberManagementBase):
         ),
         CheckConstraint("section IN ('prayer', 'praise', 'followUp')", name="section_valid"),
         CheckConstraint("position >= 0", name="position_not_negative"),
+        # Prayer requests spec, contracts: on a `prayer` item the request created from it, on a `praise`
+        # item the request it answers; never on a follow-up.
+        CheckConstraint(
+            "section <> 'followUp' OR prayer_request_id IS NULL", name="no_prayer_request_on_follow_up"
+        ),
     )
 
     id: Mapped[int] = mapped_column(Identity(always=True), primary_key=True)
@@ -39,6 +44,11 @@ class SmallGroupReportItem(MemberManagementBase):
     # Order inside the section, from 0.
     position: Mapped[int] = mapped_column(SmallInteger)
     text: Mapped[str] = mapped_column(Text)
+    # Items are replaced on every save, so the client sends this back (prayer requests rule 7). The link
+    # is the item's to give up: deleting the request only clears it.
+    prayer_request_id: Mapped[int | None] = mapped_column(
+        ForeignKey("prayer_requests.id", ondelete="SET NULL"), index=True
+    )
 
     report: Mapped["SmallGroupReport"] = relationship(back_populates="items")
     people: Mapped[list["SmallGroupReportItemPerson"]] = relationship(

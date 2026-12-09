@@ -9,4 +9,5 @@ import membership_management.data.guests.models
 import membership_management.data.members.models
 import membership_management.data.notifications.models
 import membership_management.data.outbox.models
+import membership_management.data.prayer.models
 import membership_management.data.small_groups.models  # noqa: F401
