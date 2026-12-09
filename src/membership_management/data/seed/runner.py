@@ -18,6 +18,7 @@ from membership_management.data.seed.inactive_members import seed_inactive_membe
 from membership_management.data.seed.insights import seed_insights
 from membership_management.data.seed.members import seed_members
 from membership_management.data.seed.no_meeting_weeks import seed_no_meeting_week
+from membership_management.data.seed.prayer import seed_prayer
 from membership_management.data.seed.report_drafts import seed_report_drafts
 from membership_management.data.seed.report_items import seed_guest_tags_in_member_reports
 from membership_management.data.seed.small_group_report_conversations import seed_report_conversations
@@ -50,6 +51,8 @@ SEEDERS: list[Seeder] = [
     seed_care_conversations,
     # Extra members only: one example of each reason of *People to check on*.
     seed_insights,
+    # Last of all: a request for each recent prayer item (links them), plus three without a report.
+    seed_prayer,
 ]
 
 DEFAULT_RNG_SEED = 2026

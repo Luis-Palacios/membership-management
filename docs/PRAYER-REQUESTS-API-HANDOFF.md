@@ -36,8 +36,8 @@ foreign key.
 | 3. Status, updates, *Still praying*, the stream, the form's open list | ✅ | `27b78a2` |
 | 4. Reports: link validation, sync on submit / edit / delete, `ReportItemSchema` | ✅ | `282aee9` |
 | 5. Person timeline kind `prayerRequest` | ✅ | `348eca1` |
-| 6. Backfill migration (8 church weeks) | pending | |
-| 7. Seed, `docs/ARCHITECTURE.md`, `CLAUDE.md`, final checks | pending | |
+| 6. Backfill migration (8 church weeks) | ✅ | `56edce2` |
+| 7. Seed, `docs/ARCHITECTURE.md`, `CLAUDE.md`, final checks | ✅ | `STAGE7` |
 
 ## Layout
 
@@ -118,4 +118,34 @@ foreign key.
 
 ### Decisions and deviations
 
-(Filled in as the stages land.)
+No rule of the spec was reopened. What the spec left open, and what differs from it:
+
+- **Paging (rule 24).** The repo had no cursor paging, so `GET /prayer-requests` pages by keyset
+  (`nextCursor`, 25 a page) on the tab's sort (`last_activity_at`, or `answered_on` for *Answered*) plus
+  `id` as the tie-break; a bad cursor is 422 `cursor`. Tests cover gaps, repeats and ties.
+- **"Untouched" (rule 9)** is: still `praying`, `group` visibility, no Others, and no update other than
+  `created`. A *Still praying* (`prayed`), a note, a status change and a visibility change each count.
+- **Drafts and links.** A draft carrying a `prayerRequestId` on a prayer item is 422 `prayer_request`
+  (a draft has no requests to link); a praise item's link is checked on drafts too (it only needs the
+  group's request).
+- **Author without an account.** `author_user_id` is `""` when the submitting member has no `user_id`
+  (the column is NOT NULL, the member id is the real author); the backfill does the same.
+- **Who writes the sync.** On an edit the editor is the author of any new request and of the `unlinked`
+  event; on a submit it is the submitter; deleting a report passes the deleting caller's member id.
+- **`prayerRequestId` echo (rule 21).** Sent back only when the caller has `smallGroupReports: update`
+  and the group is open; the shared endpoint never sends it. `prayerRequest` (the pill) goes to anyone
+  who can open the request.
+- **Timeline (rule 27).** Picking a group keeps that group's requests (church requests are hidden then,
+  as for the care sources); the `groups` list is still built from reports only. Order on one date:
+  status, care log, care, prayer request, reports.
+- **Backfill window (rule 11).** "8 church weeks before the deploy" is: from the Sunday 8 weeks before
+  the current church week's Sunday, through today (church date, `CHURCH_TIMEZONE` read from the
+  environment, default Managua). `downgrade()` does nothing (the previous downgrade drops the tables).
+- **Plumbing.** `tagged_person_rows` (small_groups services) and `segment_inputs` (`api/report_items.py`)
+  were made public, `set_people` / `tagged_by` live in `data/prayer/people.py` (so `report_sync.py` never
+  imports `prayer.services`), and `PrayerRequestRefSchema` is in `api/schemas/prayer_ref.py` to avoid an
+  import cycle between the report and prayer schemas.
+- **Not mine, seen on the way.** `uv run ruff format --check .` already failed for four files before this
+  branch; `uv run alembic heads` raises `NameError` on `op.f` in `ecbadacc8044` (`upgrade`, `check` and
+  `downgrade` work). Stages 1 to 3 are co-authored `Claude Opus 5.5`, 4 onwards `Claude Sonnet 5.5`, as the
+  attribution instruction changed.
