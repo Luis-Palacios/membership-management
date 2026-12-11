@@ -107,10 +107,10 @@ def _filter_by_current_church(state: ORMExecuteState) -> None:
     (rule 26, the application's layer). Lazy loads go through here too. With no current church the
     criteria compares with NULL, which `church_id NOT NULL` never matches: no rows, not all of them.
     Also keeps the database's own setting for RLS in step (`_sync_rls_church`)."""
-    if state.is_column_load:
-        return
+    # The database setting is kept in step first, for every statement, column loads (deferred
+    # attributes, refresh) included: they read tenant tables too and RLS filters them.
     _sync_rls_church(state.session)
-    if not (state.is_select or state.is_update or state.is_delete):
+    if state.is_column_load or not (state.is_select or state.is_update or state.is_delete):
         return
     church_id = current_church_id_or_none()
     state.statement = state.statement.options(

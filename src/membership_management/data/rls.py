@@ -19,7 +19,7 @@ POLICY_NAME = "tenant_isolation"
 SETTING = "app.church_id"
 
 # The tables without RLS, and why: the one place this is written down. The coverage test
-# (tests/test_rls_coverage.py) fails for any other table that lacks `church_id`, RLS or its policy.
+# (tests/test_rls.py) fails for any other table that lacks `church_id`, RLS or its policy.
 NO_RLS_TABLES: dict[str, str] = {
     "churches": (
         "the worker reads every church to find work, and the tenant dependency reads one before any "

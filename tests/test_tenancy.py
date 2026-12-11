@@ -47,8 +47,9 @@ class TenantContextTest(CareDbTestCase):
         self.assertEqual([], list(self.db.scalars(other)))
 
     def test_a_row_of_another_church_is_not_found_by_id(self) -> None:
+        bea_id = self.bea.id  # read before expiring: reloading it under this church's RLS would find nothing
         self.db.expire_all()
-        self.assertIsNone(self.db.scalar(select(Member).where(Member.id == self.bea.id)))
+        self.assertIsNone(self.db.scalar(select(Member).where(Member.id == bea_id)))
 
     def test_no_church_means_no_rows_and_no_inserts(self) -> None:
         token = _current.set(None)

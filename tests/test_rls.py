@@ -4,14 +4,20 @@ is what is checked, not what the ORM adds on top."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 from care_db_support import CareDbTestCase
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from membership_management.data.database import MemberManagementBase
+from membership_management.data.outbox.models import OutboxEvent
 from membership_management.data.rls import NO_RLS_TABLES, POLICY_CONDITION, POLICY_NAME, rls_bypass_reason
 from membership_management.data.tenancy import _current, use_church
+
+# How `pg_policies` renders data/rls.py's POLICY_CONDITION (Postgres adds the casts).
+RENDERED_CONDITION = "((church_id)::text = current_setting('app.church_id'::text, true))"
 
 
 class AppRoleTest(CareDbTestCase):
@@ -77,8 +83,36 @@ class PolicyTest(CareDbTestCase):
         with use_church(self.sur):
             self.assertEqual([None], self.names("SELECT phone FROM members"))
 
-    def test_churches_and_outbox_events_are_not_filtered(self) -> None:
+    def test_churches_are_not_filtered(self) -> None:
         self.assertEqual(2, self.db.scalar(text("SELECT count(*) FROM churches WHERE id LIKE 'petra-%'")))
+
+    def test_outbox_events_are_not_filtered(self) -> None:
+        # Worker-only table, no RLS: every church's events are visible whatever church is set.
+        for church in (self.church, self.sur):
+            with use_church(church):
+                self.db.add(
+                    OutboxEvent(
+                        event_type="x",
+                        schema_version=1,
+                        aggregate_type="x",
+                        aggregate_id=1,
+                        payload={},
+                        created_at=datetime.now(UTC),
+                        next_attempt_at=datetime.now(UTC),
+                        expires_at=datetime.now(UTC) + timedelta(days=1),
+                    )
+                )
+                self.db.flush()
+        churches = sorted(self.db.scalars(text("SELECT church_id FROM outbox_events")))
+        self.assertEqual(["petra-managua", "petra-sur"], churches)
+
+    def test_a_column_load_follows_the_church_too(self) -> None:
+        # A refresh of one column is a column load (the ORM criteria skip it); the database setting must
+        # still follow the context, or RLS would hide the other church's row under a stale setting.
+        self.names("SELECT name FROM members")  # the setting is now petra-managua
+        with use_church(self.sur):
+            self.db.refresh(self.bea, ["name"])
+            self.assertEqual("Bea Sur", self.bea.name)
 
 
 class CoverageTest(CareDbTestCase):
@@ -102,16 +136,23 @@ class CoverageTest(CareDbTestCase):
                 text("SELECT table_name FROM information_schema.columns WHERE column_name = 'church_id'")
             )
         }
-        policies = {
-            table: (qual, check)
-            for table, name, qual, check in self.db.execute(
-                text(
-                    "SELECT tablename, policyname, qual, with_check "
-                    "FROM pg_policies WHERE schemaname = 'public'"
-                )
+        # Every policy of every table, as the database renders it: exactly one per tenant table, so an
+        # extra permissive `USING (true)` (which would open the table) fails here.
+        policies: dict[str, list[tuple[str, str, str, str, str]]] = {}
+        for table, name, permissive, cmd, qual, check in self.db.execute(
+            text(
+                "SELECT tablename, policyname, permissive, cmd, qual, with_check "
+                "FROM pg_policies WHERE schemaname = 'public'"
             )
-            if name == POLICY_NAME
-        }
+        ):
+            policies.setdefault(table, []).append((name, permissive, cmd, qual, check))
+        expected = (
+            POLICY_NAME,
+            "PERMISSIVE",
+            "ALL",
+            RENDERED_CONDITION,
+            RENDERED_CONDITION,
+        )
         problems = []
         for table, rls_enabled in sorted(self.tables().items()):
             if table in NO_RLS_TABLES:
@@ -120,12 +161,14 @@ class CoverageTest(CareDbTestCase):
                 problems.append(f"{table}: no church_id (add it, or list it in data/rls.py with a reason)")
             if not rls_enabled:
                 problems.append(f"{table}: row level security is not enabled")
-            if table not in policies:
+            found = policies.get(table, [])
+            if not found:
                 problems.append(f"{table}: no {POLICY_NAME} policy")
-            else:
-                for clause in policies[table]:
-                    if "church_id" not in clause or "app.church_id" not in clause:
-                        problems.append(f"{table}: policy does not compare church_id with app.church_id")
+            elif found != [expected]:
+                problems.append(f"{table}: policies are {found}, expected exactly [{expected}]")
+        for table in NO_RLS_TABLES:
+            if table in policies:
+                problems.append(f"{table}: is on the no-RLS list but has a policy")
         self.assertEqual([], problems)
 
     def test_the_models_and_the_database_agree_on_the_list(self) -> None:

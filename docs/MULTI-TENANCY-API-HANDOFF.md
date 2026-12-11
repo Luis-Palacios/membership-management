@@ -8,8 +8,9 @@ this API, and where the build deviates.
 **What this repo does, part 1 (this branch):** the church becomes the tenant. A `churches` table
 holds the settings that were environment variables; every table gets `church_id`; composite keys
 make a cross-church reference impossible; the JWT's `church` claim sets a tenant context that the
-ORM filters and fills; the worker runs church by church. **Part 2** (Row Level Security, the
-`membership_app` database role) is a later session and is listed at the bottom, unticked.
+ORM filters and fills; the worker runs church by church. **Part 2** (Row Level Security on every
+tenant table, the `members_app` role, `MEMBERS_MIGRATION_DATABASE_URL`) is stages 7-10 on the same
+branch; its decisions are under *Part 2 decisions*.
 
 > **Parallel with auth-server.** The contract (JWT claims, internal routes, church ids) is fixed
 > by the spec, so nothing here waits for auth-server. Deploy order: spec, *Deploy*.
@@ -131,9 +132,9 @@ Part 2 (the app role is the existing `members_app`, see *Part 2 decisions*):
 - `POST /internal/users/permissions` `{ churchId, userIds }`
 - Email and push payloads (`POST /internal/notifications`) carry `churchId`.
 
-## Part 2, for later sessions
+## Part 2 (RLS, stages 7-10)
 
-Notes from the part 1 review (stages 8-10):
+Notes from the part 1 review (all handled in stages 8-10, kept for the record):
 
 - Set `app.church_id` in a session `after_begin` hook, from the context variable, not once at the
   start of the request: the tenant dependency reads `churches` first, and some routes commit
@@ -186,15 +187,13 @@ Spec rules 26-29, *Contracts, Database roles*. Built in stages 7-10, see below.
 
 ### What management-infra needs
 
-- The ECS service (API and worker) must get a `MEMBERS_DATABASE_URL` that is the **`members_app`**
-  URL (its SSM parameter `/ekklesiaio/prod/rds/members_app_password`), not the owner's. The migrate
-  task keeps the owner URL as `MEMBERS_DATABASE_URL` (`MIGRATE_MEMBERS_DATABASE_URL`). If the service
-  currently connects as the owner, RLS is on but bypassed (the startup warning says so).
-- Deploy order: run the migrate task (adds RLS) before or with the service switch; with the service
-  still on the owner role nothing breaks, it just isn't filtered yet. Switching the service to
-  `members_app` is safe only on this version (older ones don't set `app.church_id` and would see no
-  rows).
-- Nothing in `setup-databases.sh` / `01-databases.sh` needs to change.
+- **No infra change.** Production already connects as `members_app` (`put-app-secrets.sh`), the
+  migrate task already runs as the owner, and `setup-databases.sh` / `01-databases.sh` need nothing.
+- **The real risk is an old task still running after `b8d4e6a2c917`.** Old code never sets
+  `app.church_id`, so under RLS it reads zero rows and every write fails `WITH CHECK`. The same holds
+  for the `church_id` migrations before it (old inserts have no `church_id`). So: scale the old API and
+  worker to 0 **before** the migrate task, then start the new version (management-infra's runbook
+  already says so, PR #35).
 
 ### Local setup (the user does this; nothing here touched the dev DB or `.env`)
 
@@ -231,6 +230,29 @@ GRANT / ALTER DEFAULT PRIVILEGES block in it, migrate it with the `postgres` URL
 `CARE_TEST_DATABASE_URL` at it with the `members_app` URL. To match prod exactly, create
 `members_owner` (CREATE ROLE ... LOGIN; `ALTER DATABASE ... OWNER TO members_owner`; `REASSIGN OWNED BY
 postgres TO members_owner` only on a scratch DB) instead of reusing `postgres`.
+
+### Known limit: indexes under RLS
+
+Under RLS, Postgres will not use the second column of an expression index such as
+`uq_members_email_lower (church_id, lower(email))` for a `lower(email) = …` predicate, nor for `ILIKE`:
+the policy's qual runs first, and `lower()` is not leakproof, so the planner won't push the user's
+condition into the index. The `church_id` column is still used. Fine at today's sizes (one church has
+hundreds of members); revisit (a leakproof wrapper function, or a plain `email` index) if a church grows
+large.
+
+### Review fixes (part 2)
+
+- *What management-infra needs* rewritten: no infra change; the risk is an old task running after the
+  RLS migration, so scale it to 0 before the migrate task.
+- `b8d4e6a2c917` is frozen: the policy text and the 46 table names are written in the migration (down
+  too), nothing imported from `data/rls.py` and nothing read from the database at run time.
+- The coverage test asserts exactly one policy per tenant table, `PERMISSIVE`, `ALL`, with `qual` and
+  `with_check` equal to the rendered expression (an extra `USING (true)` policy fails it, checked by
+  hand), and that the no-RLS tables have none. `outbox_events` has its own not-filtered test.
+- `do_orm_execute` syncs `app.church_id` before the column-load early return (a refresh of one column
+  under another church's context is tested).
+- Stale text fixed (this file's intro and heading, the `data/rls.py` test name, the
+  `care_db_support.py` docstring: migrate with the owner URL, test with the app URL).
 
 ### Part 2 checks (scratch roles `mt_owner` / `mt_app`, database `mt-scratch-rls`)
 

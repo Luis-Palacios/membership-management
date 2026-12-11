@@ -1,9 +1,11 @@
 """A scratch Postgres for the care log tests that need real SQL.
 
-Set `CARE_TEST_DATABASE_URL` to an empty database already migrated to head (`MEMBERS_DATABASE_URL=<url>
-uv run alembic upgrade head`, the functions and extensions come from the migrations) whose name contains
-"scratch" or "test". The tests only write inside transactions they roll back, but keep it off the dev
-database; without the variable those tests are skipped.
+Set `CARE_TEST_DATABASE_URL` to an empty database already migrated to head **with the owner role**
+(`MEMBERS_MIGRATION_DATABASE_URL=<owner url> uv run alembic upgrade head`; the functions and extensions
+come from the migrations) whose name contains "scratch" or "test". The URL itself is the **app role's**
+(no BYPASSRLS, owns nothing) so Row Level Security applies, and `tests/test_rls.py` fails for a role it
+doesn't. The tests only write inside transactions they roll back, but keep it off the dev database;
+without the variable those tests are skipped.
 """
 
 from __future__ import annotations
