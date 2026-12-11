@@ -77,7 +77,12 @@ def _sync_rls_church(session: Session, connection: Connection | None = None) -> 
     church_id = current_church_id_or_none()
     if _RLS_KEY in session.info and session.info[_RLS_KEY] == church_id:
         return
-    (connection or session.connection()).execute(_SET_CHURCH, {"church_id": church_id or ""})
+    if connection is None:
+        connection = session.connection()
+        # Beginning a transaction fires after_begin, which may have just set it: don't set it twice.
+        if _RLS_KEY in session.info and session.info[_RLS_KEY] == church_id:
+            return
+    connection.execute(_SET_CHURCH, {"church_id": church_id or ""})
     session.info[_RLS_KEY] = church_id
 
 

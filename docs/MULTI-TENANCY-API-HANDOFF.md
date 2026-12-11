@@ -253,6 +253,9 @@ large.
   under another church's context is tested).
 - Stale text fixed (this file's intro and heading, the `data/rls.py` test name, the
   `care_db_support.py` docstring: migrate with the owner URL, test with the app URL).
+- From the bot review on PR #95: `_sync_rls_church` re-checks `session.info` after `session.connection()`
+  (a new session no longer runs `set_config` twice, once from `after_begin` and once from the caller),
+  and the worker (`worker/__main__.py`) logs the same `rls_bypass_reason` warning at startup as the API.
 
 ### Part 2 checks (scratch roles `mt_owner` / `mt_app`, database `mt-scratch-rls`)
 

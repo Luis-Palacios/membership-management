@@ -8,7 +8,10 @@ import sys
 import threading
 from types import FrameType
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from membership_management.data.database import engine
+from membership_management.data.rls import rls_bypass_reason
 from membership_management.notifications import auth_server
 from membership_management.notifications.config import notification_settings
 from membership_management.worker.runner import run_forever
@@ -21,6 +24,13 @@ def main() -> int:
     if not notification_settings.worker_enabled:
         logger.info("every email switch and the in-app list are off: nothing to do, exiting")
         return 0
+    # As the API does at startup: RLS is off for a role that owns the tables or bypasses it. Warn, but run.
+    try:
+        reason = rls_bypass_reason(engine)
+        if reason:
+            logger.warning("Row Level Security does not apply to this database role: %s", reason)
+    except SQLAlchemyError:
+        logger.warning("could not check whether Row Level Security applies to this role")
     stop = threading.Event()
 
     def on_signal(signum: int, _frame: FrameType | None) -> None:
