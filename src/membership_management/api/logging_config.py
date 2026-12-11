@@ -1,6 +1,6 @@
 import logging
 
-from membership_management.data.assimilation.config import settings
+from membership_management.data.config import settings
 
 
 def configure_logging() -> None:

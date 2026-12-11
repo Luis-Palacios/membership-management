@@ -25,7 +25,6 @@ from membership_management.api.middleware import (
     RequestTimeoutMiddleware,
 )
 from membership_management.api.routers import (
-    applications,
     care_cases,
     care_log,
     care_log_conversations,
@@ -34,15 +33,13 @@ from membership_management.api.routers import (
     internal,
     me,
     members,
-    people,
     prayer_requests,
     report_care_drafts,
     report_conversations,
     small_group_reports,
     small_groups,
 )
-from membership_management.data.assimilation.config import settings
-from membership_management.data.assimilation.database import engine
+from membership_management.data.config import settings
 from membership_management.data.database import engine as members_engine
 from membership_management.notifications import auth_server
 from membership_management.notifications.config import notification_settings
@@ -81,7 +78,6 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # Release this process's pooled connections on shutdown (e.g. SIGTERM
     # during a container redeploy/scale-down) instead of relying on the OS
     # to close the sockets once the process exits.
-    engine.dispose()
     members_engine.dispose()
 
 
@@ -106,8 +102,6 @@ if api_settings.cors_allowed_origins:
         allow_headers=["Authorization", "Content-Type"],
     )
 app.add_middleware(RequestLoggingMiddleware)
-app.include_router(applications.router)
-app.include_router(people.router)
 app.include_router(me.router)
 app.include_router(members.router)
 app.include_router(small_groups.router)
@@ -213,7 +207,7 @@ def _check_database(name: str, db_engine: Engine) -> dict[str, object]:
 async def liveness_check() -> dict[str, str]:
     # Liveness for the container healthcheck (compose, ECS): answers as long as the process and its
     # event loop do. Deliberately touches no DB: when it fails, the orchestrator kills and replaces
-    # the task, and a restart can't fix an Azure SQL or members DB outage. async, so it runs on the
+    # the task, and a restart can't fix a members DB outage. async, so it runs on the
     # event loop instead of queuing behind slow sync routes in the capped thread pool, which would
     # get a busy but working process killed. /health below is the deep check, for diagnostics and
     # readiness.
@@ -226,7 +220,6 @@ def health_check(response: Response) -> dict[str, object]:
     # down. Checked one after the other, so the worst case is about both connect timeouts combined
     # -- keep the load balancer's health-check timeout above that.
     databases = {
-        "assimilation": _check_database("assimilation", engine),
         "members": _check_database("members", members_engine),
     }
     healthy = all(database["status"] == "ok" for database in databases.values())
