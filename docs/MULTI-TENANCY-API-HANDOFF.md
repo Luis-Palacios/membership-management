@@ -28,9 +28,9 @@ Part 1:
 | 1. `churches` table, seed, model and service | [x] | 3643df0 |
 | 2. `church_id` on every table, the tenant context, claims, `/me`, church settings from the row, the worker's context | [x] | adf358d |
 | 3. Per-church unique constraints and composite keys | [x] | 34bcac2 |
-| 4. Church-aware worker, notifications and auth-server calls | [x] | (this commit) |
-| 5. Internal routes (`PUT /internal/churches/{id}`, accepted-invite) and the seed | [x] | (this commit) |
-| 6. Docs | [ ] | |
+| 4. Church-aware worker, notifications and auth-server calls | [x] | cfaacde |
+| 5. Internal routes (`PUT /internal/churches/{id}`, accepted-invite) and the seed | [x] | 2ba7f4c |
+| 6. Docs | [x] | (this commit) |
 
 Part 2 (a later session, **not started**):
 
@@ -43,7 +43,56 @@ Part 2 (a later session, **not started**):
 
 ### Decisions and deviations
 
-(Filled in as the stages land.)
+- **Tenant tables (47, every table but `churches` and `alembic_version`):** care_case_events,
+  care_case_links, care_case_owners, care_case_people, care_case_reads, care_case_revisions, care_cases,
+  care_log_conversation_comment_revisions, care_log_conversation_comments,
+  care_log_conversation_notify_state, care_log_conversation_reads, care_log_conversations,
+  care_log_entries, care_log_entry_note_revisions, care_log_entry_notes, care_log_entry_participants,
+  care_log_entry_people, care_log_entry_revisions, care_log_entry_share_recipients,
+  care_log_entry_shares, guest_status_changes, guests, member_status_changes, members,
+  notification_deliveries, notification_preferences, outbox_events, prayer_request_people,
+  prayer_request_updates, prayer_requests, report_care_drafts, report_conversation_comment_revisions,
+  report_conversation_comments, report_conversation_notify_state, report_conversation_reads,
+  report_conversations, report_reminder_runs, small_group_members, small_group_no_meeting_weeks,
+  small_group_report_attendances, small_group_report_item_people, small_group_report_items,
+  small_group_reports, small_group_roster_positions, small_group_watch_opt_outs, small_groups,
+  user_notifications.
+- **Composite keys.** Every table with an `id` has `uq_<table>_church_id_id UNIQUE (church_id, id)`.
+  Every FK is `(x_id, church_id) -> (id, church_id)` with the old name; the `(id, audience)` pair on
+  `small_groups` is `(church_id, id, audience)`, and `small_group_members` has both FKs. `ON DELETE SET
+  NULL` is `SET NULL (x_id)`. `notification_preferences` PK is `(church_id, user_id, category, channel)`,
+  `report_reminder_runs` PK `(church_id, week_start)`; the six id-less link tables
+  (care_log_conversation_notify_state, care_log_conversation_reads, report_conversation_notify_state,
+  report_conversation_reads, care_log_entry_share_recipients, small_group_watch_opt_outs) have
+  `ix_<table>_church_id`. Per-church uniques keep their names: members `user_id`, `legacy_id`,
+  `lower(email)`; guests `legacy_id`; the small group member partial indexes; roster positions; report
+  attendances, items, tags; conversations; deliveries and entries per source event; and so on.
+- **Deviations from the spec's text:**
+  - `church_id` is filled by a Python-side column default (the tenant context), not a `before_insert` hook:
+    it also covers Core inserts. `from_select` upserts and raw SQL name it themselves.
+  - `church_today()`, `church_now()` and `church_date()` take an optional `timezone`, defaulting to the
+    current church's.
+  - No FK from `church_id` to `churches` (the spec doesn't ask for one, the worker and seed create rows in
+    either order); no separate single-column index where `UNIQUE (church_id, id)` already leads.
+  - The tenant dependency is `async` and reads the church with the request's own session, so a context
+    variable set there reaches the sync routes.
+  - The migration that seeds `petra-managua` reads `CHURCH_TIMEZONE`, `GUEST_GROUPS_ENABLED` and
+    `REPORT_REMINDER_*` from the environment at migration time, once. A migrate task without them seeds
+    the defaults (America/Managua, guest groups off, Saturday 08:00): fix with
+    `PUT /internal/churches/petra-managua`. The settings classes no longer have those fields.
+  - `church_id` was added with a server default for the backfill, then the default dropped.
+  - The composite keys migration works by reflection (no list of tables); `alembic check` is clean.
+  - Worker claims, throttles and purges are per church; `claim()` requires `church_id`. The care owners
+    cache is per church. `GET /me` is a tenant route (403 without a church).
+  - Migration `a7d3c5e1f942` (prayer backfill) copies `church_id` when the column exists, so its test
+    still runs on the current schema.
+- **Checks run (scratch DB `mt-scratch` on the local server):** `alembic check` clean; `downgrade -1` and
+  `upgrade head` round-trip for the `church_id` and the composite-keys migrations, also on a copy of the
+  dev DB with real data (55 members, 7 outbox events; all backfilled to `petra-managua`).
+- **Other repos:** staff-app reads the new `/me` and the error codes `no_active_church` and
+  `church_not_set_up`; auth-server must serve the `church` query / `churchId` body above and add the
+  `church` claim and `roles`; infra: nothing for part 1, but a migrate task needs the four settings once
+  if the seed should not use defaults.
 
 ## Contract
 

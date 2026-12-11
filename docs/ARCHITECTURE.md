@@ -6,6 +6,36 @@ This describes where the project is headed, not what's built yet — for current
 
 A single microservice — membership management: members, small groups, small-group reports, care, prayer requests and guests — with its own PostgreSQL database (`members`), behind a FastAPI surface. It no longer reads the old church app's SQL Server database (`docs/specs/remove-legacy-db.md` in the workspace repo); only `members.legacy_id` and `guests.legacy_id` keep the old `Persona.Id_Persona` for a later data migration.
 
+## Multi-tenancy (built, part 1: the application's layer)
+
+Rules and contracts: `docs/specs/multi-tenancy.md` (workspace repo); this side:
+`docs/MULTI-TENANCY-API-HANDOFF.md`. One database, many churches.
+
+- **The church row.** `churches` (`id` slug, `timezone`, `guest_groups_enabled`, `report_reminder_day`,
+  `report_reminder_time`) holds what used to be environment settings; `church_today()` and friends read the
+  current church's timezone. A church is created or changed with `PUT /internal/churches/{id}` (400
+  `invalid_timezone`); `petra-managua` is seeded by the migration.
+- **Every tenant table has `church_id`** (NOT NULL, no default; all tables but `churches` and
+  `alembic_version`). Unique keys are per church, `UNIQUE (church_id, id)` is on every table with an `id`, and
+  every foreign key is composite `(x_id, church_id) -> (id, church_id)`: the database refuses a reference
+  across churches. `data/tenant_keys.py` applies this to each model as it is created, the migration did it
+  by reflection. `notification_preferences` and `report_reminder_runs` carry `church_id` in their primary key.
+- **The tenant context.** `AuthClaims` is `{ sub, church, roles, perms }`. `get_church_context`
+  (`api/tenant.py`) is a router dependency on every tenant router: no `church` is 403 `no_active_church`, a
+  church with no row 409 `church_not_set_up`; otherwise it sets the context variable of `data/tenancy.py`.
+  A `do_orm_execute` listener (`data/database.py`) adds `church_id = <current>` to every ORM select, update
+  and delete on a tenant model; the column default fills it on insert. With no church set, queries find
+  nothing and inserts fail. Raw SQL and Core on tables name `church_id` explicitly. A row of another church is
+  a 404, like a missing one.
+- **Current member** is `(church, sub)`: `members.user_id` is unique per church.
+- **`GET /me`** is `{ userId, roles, member, leads, church: { id, timezone }, features: { guestGroups,
+  careLogSharing } }`, from the church row.
+- **Worker and maintenance** walk `churches` and run each church in its own context (claims, reminder trigger,
+  watchers, deliveries, purges); an event is handled in its own church. Calls to auth-server send the church
+  (`GET /internal/users/with-permission?church=`, `POST /internal/users/permissions {churchId, userIds}`), and
+  every email and push payload carries `churchId`.
+- **Not yet (part 2):** row-level security, the `membership_app` role and `set_config('app.church_id')`.
+
 ## Permissions (built)
 
 Rules: `docs/specs/roles-and-permissions.md` (workspace repo); this side:
@@ -177,9 +207,9 @@ auth-server's side: `auth-server/docs/REPORT-CONVERSATIONS-EMAIL-HANDOFF.md`,
 - **Weekly report reminder** (`docs/specs/report-reminder-emails.md`, `docs/REPORT-REMINDER-EMAILS-API-HANDOFF.md`).
   Trigger: `worker/reminder_trigger.py` (`run_once`, after `expire_overdue`) writes one
   `small_group_report.reminder_due` event per church week when `scheduled_at <= now < scheduled_at +
-  6 h` (`REPORT_REMINDER_DAY` ISO weekday, 7 = the week's own Sunday; `REPORT_REMINDER_TIME`; both in
-  `CHURCH_TIMEZONE`), inserting `week_start` into `report_reminder_runs` (`ON CONFLICT DO NOTHING`) in
-  the same transaction, so sweeps and replicas can't double it. The event and its deliveries expire at
+  6 h` (the church's `report_reminder_day` ISO weekday, 7 = the week's own Sunday; `report_reminder_time`;
+  both in its `timezone`; the sweep walks every `churches` row), inserting `(church_id, week_start)` into
+  `report_reminder_runs` (`ON CONFLICT DO NOTHING`) in the same transaction, so sweeps and replicas can't double it. The event and its deliveries expire at
   `scheduled_at + 6 h`, so nothing fires late after an outage. Consumer
   (`data/small_groups/report_reminder_notifications.py`): candidates are the active leaders and
   co-leaders (active member, linked user) of open groups with no submitted report dated in the week;
@@ -288,7 +318,7 @@ Spec `docs/specs/notifications.md` (workspace repo, Part 2, step 4); this side:
 
 People who aren't members take part in guest groups and their reports, never mixed into `members`. Rules and contracts: `docs/specs/guest-small-groups.md` (workspace repo, *rule N* below); this side: `docs/GUEST-SMALL-GROUPS-API-HANDOFF.md`. Code: `data/guests/` (`models/guest.py`, `services.py` for writes, `lookup_services.py` for list/search/detail, `queries.py`, `results.py`), `api/routers/guests.py`, and the guest routes in `api/routers/small_groups.py`.
 
-- **Setting.** `GUEST_GROUPS_ENABLED` (`ApiSettings.guest_groups_enabled`, default off; moves onto the church with multi-tenancy). `GET /me` returns `features.guestGroups`. Off: creating a guest group or a guest is 409 (`ensure_guest_groups_enabled`); reading and everything else on existing guest data keeps working (rule 1).
+- **Setting.** `churches.guest_groups_enabled` (default off; per church, set with `PUT /internal/churches/{id}`). `GET /me` returns `features.guestGroups`. Off: creating a guest group or a guest is 409 (`ensure_guest_groups_enabled`); reading and everything else on existing guest data keeps working (rule 1).
 - **Tables.** `guests` (name, phone, email, sex, address, first visit, `invited_by_member_id`, `created_by_member_id` null for an unlinked creator, `created_at`, `legacy_id`; email is not unique, rule 3). `small_groups.audience` (`members` | `guests`, VARCHAR + CHECK, fixed at creation: `PATCH` with it is 422) with `UNIQUE (id, audience)`. `small_group_members` gains `guest_id`, a copy of the group's `audience`, `left_reason` (`stopped_coming`, `moved_group`, `other`) and nullable `member_id`.
 - **The database enforces the rules (rules 5–7).** CHECK `num_nonnulls(member_id, guest_id) = 1` (also on attendance rows); CHECK `guest_id IS NULL OR (audience = 'guests' AND role = 'member')` (a guest is never a leader); composite FK `(small_group_id, audience)` → `small_groups (id, audience)` (a guest can't be in a member group, and a group's audience can't change under its memberships); partial unique `(guest_id) WHERE left_at IS NULL` (one active guest group per guest, across groups). Every insert goes through `SmallGroupMember.for_group`, which sets the relationship and `audience`.
 - **Search indexes.** `guest_search_text(text)` (migration) is an IMMUTABLE wrapper of `lower(unaccent(...))`, because `unaccent()` is only STABLE; trigram GIN indexes (`pg_trgm`) on `guest_search_text(name)` and on the phone's digits serve the `LIKE %q%` searches. Queries must use the same expressions (`data/guests/queries.py`); the phone one with SQL literals.
