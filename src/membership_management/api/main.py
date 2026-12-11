@@ -41,6 +41,7 @@ from membership_management.api.routers import (
 )
 from membership_management.data.config import settings
 from membership_management.data.database import engine as members_engine
+from membership_management.data.rls import rls_bypass_reason
 from membership_management.notifications import auth_server
 from membership_management.notifications.config import notification_settings
 from membership_management.worker.runner import run_forever
@@ -57,6 +58,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # Bounds concurrent sync (`def`) route handlers/dependencies; see the
     # thread_pool_size comment in config.py.
     anyio.to_thread.current_default_thread_limiter().total_tokens = api_settings.thread_pool_size
+    # The database's own tenant filter (RLS) is off for a role that owns the tables or bypasses it:
+    # say so, but start (the application's filter still works, and a dev setup may run as `postgres`).
+    try:
+        reason = await anyio.to_thread.run_sync(rls_bypass_reason, members_engine)
+        if reason:
+            logger.warning("Row Level Security does not apply to this database role: %s", reason)
+    except SQLAlchemyError:
+        logger.warning("could not check whether Row Level Security applies to this role")
     # The email worker, embedded (EMBEDDED_WORKER, default on) while any email switch is on: one
     # thread through its own limiter, so it never takes a token from the pool above. Off = it runs as
     # its own process.
