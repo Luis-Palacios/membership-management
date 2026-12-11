@@ -19,8 +19,8 @@ tests (`uv run python -m unittest discover -s tests`; the DB tests need `CARE_TE
 | Stage | Status | Commit |
 | --- | --- | --- |
 | 1. Remove the `applications` and `people` routers and schemas, the CLI, `SessionDep`; health reports only Postgres | ✅ | `e436a2b` |
-| 2. Remove `data/assimilation/`, `ASSIMILATION_*` settings, `pyodbc`, the ODBC driver in the `Dockerfile` | pending | |
-| 3. Tests and docs (rule 5) | pending | |
+| 2. Remove `data/assimilation/`, `ASSIMILATION_*` settings, `pyodbc`, the ODBC driver in the `Dockerfile` | ✅ | `d7102a2` |
+| 3. Tests and docs (rule 5) | ✅ | see the last commit on the branch |
 
 ## Contract
 
@@ -52,11 +52,19 @@ tests (`uv run python -m unittest discover -s tests`; the DB tests need `CARE_TE
 
 ## Stage 3: tests and docs
 
-- Tests for the removed routes (none found beyond what stage 1 deletes, see deviations if any).
+- Tests for the removed routes: none existed (`tests/test_care_log_range.py` only matched the word
+  "people"). No health test pattern exists, so none was added; the six routes were checked to be 404
+  with a `TestClient`.
 - `docs/ARCHITECTURE.md`, `README.md`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` (if they mention it),
   `docs/ROADMAP.md`, `.github/copilot-instructions.md`, `.claude/skills/db/SKILL.md`: remove the
   legacy DB sections. Old `*-HANDOFF.md` files are history and stay as they are.
 
 ## Deviations
 
-None yet.
+- `uv run ruff format --check .` fails on three files that this branch does not touch
+  (`worker/events.py`, `tests/test_care_sharing.py`, `tests/test_group_member_order.py`); the same on
+  `main`. Left alone.
+- `members.legacy_id` / `guests.legacy_id` comments reworded (they said "temporary while we migrate" /
+  "points to the assimilation DB"); columns untouched.
+- `.env` (local, untracked) still has `ASSIMILATION_*`; it is ignored (`extra="ignore"`), delete the
+  lines by hand.

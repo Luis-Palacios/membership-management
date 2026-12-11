@@ -4,11 +4,7 @@ This describes where the project is headed, not what's built yet — for current
 
 ## System shape
 
-A single microservice — membership management (assimilation): membership applications, members, small groups and small-group reports — augmenting an existing church web application (SQL Server DB, real users) by adding a new component alongside it rather than extending it directly.
-
-- Uses the **existing SQL Server DB** via SQLAlchemy (this is the code that exists today, under `src/membership_management/data/assimilation/`).
-- FastAPI surface to list, review, and approve membership applications.
-- Planned areas beyond applications: members management, small groups, and small-group reports.
+A single microservice — membership management: members, small groups, small-group reports, care, prayer requests and guests — with its own PostgreSQL database (`members`), behind a FastAPI surface. It no longer reads the old church app's SQL Server database (`docs/specs/remove-legacy-db.md` in the workspace repo); only `members.legacy_id` and `guests.legacy_id` keep the old `Persona.Id_Persona` for a later data migration.
 
 ## Permissions (built)
 
@@ -74,9 +70,6 @@ also has (`ownProfile: update`); `pending` has nothing.
 | `POST /guests/{id}/deactivate` | `guests: deactivate` + guests scope | ✓ | ✗ |
 | `POST /guests/{id}/reactivate` | `guests: reactivate` + guests scope | ✓ | 404 in practice (an inactive guest is in no group): they reactivate through the add-guest route |
 | `POST /guests` | `guests: create` + `all`; setting on (409); with `smallGroupId` also `smallGroups: manageMembers` + scope | ✓ | — (a new guest comes through a group they lead) |
-| `GET /applications/recents`, `/recents/count`, `/{id}` | `membershipApplications: view` | ✓ | — |
-| `POST /applications/approve`, `/reject` | `membershipApplications: approve` / `reject` | ✓ | — |
-| `GET /people/{id}/events`, `/first-assistance` | `membershipApplications: view` | ✓ | — |
 | `GET /care-log/people-search?q=` | `careLog: create`; active members and guests in the members / guests scope (`careLog: all` searches everyone) | ✓ (everyone) | scope |
 | `POST /care-log` | `careLog: create` + a linked member (409 `link`) + every person in scope (404 outside, 422 `people` when inactive) + the source visible to the caller (404) | ✓ (anyone) | scope |
 | `GET /care-log?from=&to=&mine=&groupId=&kind=` | `careLog: view`; `to - from` at most 62 days (422 `range`); `groupId` in `careLog: all` or the small group scope (404 outside); the visibility rule below | ✓ (every entry) | own entries, entries they are named on, and `leaders` entries with a person in scope |

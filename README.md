@@ -1,6 +1,6 @@
 # Membership Management
 
-A Python microservice for church membership management (membership applications, members, small groups and small-group reports), built alongside an existing church web application. Currently implemented: the SQL Server data layer, a CLI, and a FastAPI surface for membership applications.
+A Python microservice for church membership management (members, small groups, small-group reports, care, prayer requests and guests), built alongside an existing church web application. Currently implemented: a PostgreSQL data layer and a FastAPI surface over it.
 
 ## Overview
 
@@ -14,10 +14,8 @@ Architecture notes: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Near-term plan
 
 ## What's built so far
 
-- **Data layer** (`src/membership_management/data/assimilation/`) — SQLAlchemy models, queries, and service for the existing SQL Server (assimilation) database.
 - **Members database** (`src/membership_management/data/`) — this service's own PostgreSQL database (members, small groups with membership/leadership history), with its schema managed by Alembic migrations in `src/membership_management/data/migrations/`.
-- **CLI** (`src/membership_management/cli/main.py`) — queries membership applications from the last 30 days and prints them.
-- **API** (`src/membership_management/api/`) — FastAPI workspace member with endpoints to list recent applications and placeholder approve/reject endpoints.
+- **API** (`src/membership_management/api/`) — FastAPI workspace member with the members, small groups, reports, care, prayer and guests endpoints.
 
 ## Plan for next steps
 
@@ -25,10 +23,10 @@ See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Main packages
 
-- **SQLAlchemy** — ORM for the existing SQL Server database and the members PostgreSQL database
+- **SQLAlchemy** — ORM for the members PostgreSQL database
 - **Alembic** — schema migrations for the members database
 - **psycopg 3** — PostgreSQL driver
-- **FastAPI** — REST API for membership applications
+- **FastAPI** — REST API for membership management
 - **Pydantic / pydantic-settings** — settings management and request/response schemas
 
 ## Requirements
@@ -39,7 +37,7 @@ See [docs/ROADMAP.md](docs/ROADMAP.md).
 ## Setup
 
 1. `uv sync --all-packages` — installs root package and workspace dependencies (including the FastAPI workspace member; plain `uv sync` leaves it out)
-2. Copy the root `.env.example` to the root `.env` and set `ASSIMILATION_DATABASE_URL` and `MEMBERS_DATABASE_URL`. Use `127.0.0.1` rather than `localhost` for a local Postgres: on Windows `localhost` resolves to IPv6 `::1` first, which hangs forever against Docker Desktop's Postgres.
+2. Copy the root `.env.example` to the root `.env` and set `MEMBERS_DATABASE_URL`. Use `127.0.0.1` rather than `localhost` for a local Postgres: on Windows `localhost` resolves to IPv6 `::1` first, which hangs forever against Docker Desktop's Postgres.
 3. Create the empty members database in Postgres (Alembic creates tables, not databases), then apply the migrations: `uv run alembic upgrade head`
 
 ## Running
@@ -47,9 +45,6 @@ See [docs/ROADMAP.md](docs/ROADMAP.md).
 Run these commands from the repository root so they load the root `.env`. The file is only read when `ENVIRONMENT` is not set to `staging` or `production` in the real environment, so deployments get their config from real env vars alone (see `src/membership_management/env_file.py`). A variable set in the shell always wins over the file.
 
 ```powershell
-# CLI — list recent membership applications
-uv run python -m membership_management.cli.main
-
 # FastAPI dev server — use this for day-to-day local development.
 # Auto-reloads on file changes; binds 127.0.0.1:8000; does NOT read
 # PORT / keep-alive / graceful-shutdown from .env (fastapi dev doesn't expose those).
@@ -92,7 +87,7 @@ To seed a new table, add a `seed_<domain>(ctx)` function in its own module under
 
 ## Database migrations
 
-Alembic manages the schema of the members PostgreSQL database **only**. The assimilation SQL Server database belongs to the existing church web app and is never migrated from here, and auth-server has its own separate database. Run every command from the repository root.
+Alembic manages the schema of the members PostgreSQL database **only**. Auth-server has its own separate database. Run every command from the repository root.
 
 ### Changing the schema
 
@@ -137,8 +132,7 @@ Run it as a one-off task (e.g. an ECS task using the same image) **before** upda
 ## Configuration notes
 
 - **Auth-server settings** (`AUTH_SERVER_URL`, `JWT_ISSUER`, `JWT_AUDIENCE`) — all three are required. `AUTH_SERVER_URL` is where this API *fetches* auth-server's signing keys (JWKS), so in AWS it's the internal address (e.g. `http://auth-server:5000`). `JWT_ISSUER`/`JWT_AUDIENCE` are what every token's `iss`/`aud` must equal: auth-server's `BETTER_AUTH_URL` origin, i.e. the *public* URL (`https://staff.example.org` in prod), with no trailing slash. Locally all three are `http://localhost:5000`.
-- **Rate limiting** — per authenticated user (verified JWT `sub`), not per IP: `DEFAULT_RATE_LIMIT` applies across all routes, with stricter per-route limits (approve/reject) added on top; over-limit requests get `429` with `Retry-After`. `RATE_LIMIT_STORAGE_URI` picks where counters live (`memory://` by default; a shared `redis://...` is needed once there is more than one worker or replica). Anonymous per-IP limiting is intentionally not done here — it belongs at the edge (Cloudflare/WAF) and needs revisiting before this API is exposed publicly.
-- **DB timeouts and connection pools** — each database has its own prefixed settings (`ASSIMILATION_DB_*` for SQL Server, `MEMBERS_DB_*` for Postgres; see `.env.example`), so they're sized independently. Per DB, a single process holds up to `DB_POOL_SIZE + DB_MAX_OVERFLOW` connections, and once running as multiple containers the real ceiling is `(WORKERS x replica count) x (DB_POOL_SIZE + DB_MAX_OVERFLOW)`.
-  - **SQL Server** is shared with the existing church web app, so that total needs headroom, not just to stay under SQL Server's hard cap.
+- **Rate limiting** — per authenticated user (verified JWT `sub`), not per IP: `DEFAULT_RATE_LIMIT` applies across all routes, with stricter per-route limits added on top where needed; over-limit requests get `429` with `Retry-After`. `RATE_LIMIT_STORAGE_URI` picks where counters live (`memory://` by default; a shared `redis://...` is needed once there is more than one worker or replica). Anonymous per-IP limiting is intentionally not done here — it belongs at the edge (Cloudflare/WAF) and needs revisiting before this API is exposed publicly.
+- **DB timeouts and connection pools** — the database has its own prefixed settings (`MEMBERS_DB_*`; see `.env.example`). A single process holds up to `DB_POOL_SIZE + DB_MAX_OVERFLOW` connections, and once running as multiple containers the real ceiling is `(WORKERS x replica count) x (DB_POOL_SIZE + DB_MAX_OVERFLOW)`.
   - **Postgres (RDS)**: the instance's `max_connections` (set by its memory size) is shared by this service's pool, auth-server's pool, the migration task and admin tools. The members DB also ends sessions left idle inside a transaction (`MEMBERS_DB_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS`), and migrations give up waiting for a table lock after `MEMBERS_MIGRATION_LOCK_TIMEOUT_SECONDS` instead of stalling the queries queued behind them.
 - **`WORKERS`** — uvicorn worker processes in `run.py`. Raising this multiplies the DB pool ceiling above *and* silently changes rate limiting: the rate limiter (`src/membership_management/api/rate_limit.py`) counts in-memory per process by default (`RATE_LIMIT_STORAGE_URI=memory://`), so a "10/minute" route limit becomes "10 x WORKERS per minute" with no error to flag it. Leave at `1` and scale via container replica count once deployed behind an orchestrator (ECS/K8s) instead.
