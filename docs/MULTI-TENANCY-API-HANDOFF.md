@@ -30,7 +30,7 @@ Part 1:
 | 3. Per-church unique constraints and composite keys | [x] | 34bcac2 |
 | 4. Church-aware worker, notifications and auth-server calls | [x] | cfaacde |
 | 5. Internal routes (`PUT /internal/churches/{id}`, accepted-invite) and the seed | [x] | 2ba7f4c |
-| 6. Docs | [x] | (this commit) |
+| 6. Docs | [x] | f70d5c8 |
 
 Part 2 (a later session, **not started**):
 
