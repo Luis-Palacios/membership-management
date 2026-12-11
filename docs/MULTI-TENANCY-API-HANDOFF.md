@@ -39,7 +39,7 @@ Part 2 (the app role is the existing `members_app`, see *Part 2 decisions*):
 | 7. RLS and one `tenant_isolation` policy per tenant table (migration `b8d4e6a2c917`), the no-RLS list in `data/rls.py` | [x] | 9d85694 |
 | 8. `app.church_id` set by a session `after_begin` hook (and re-synced on context change, savepoint rollback, flush) | [x] | 577841f |
 | 9. The coverage test and the RLS tests, run as the app role; a startup warning when the role bypasses RLS | [x] | fe3fc18 |
-| 10. `MEMBERS_MIGRATION_DATABASE_URL` (Alembic and the seed use the owner), local setup, docs | [x] | (this commit) |
+| 10. `MEMBERS_MIGRATION_DATABASE_URL` (Alembic and the seed use the owner), local setup, docs | [x] | b2e4778 |
 
 ### Decisions and deviations
 
