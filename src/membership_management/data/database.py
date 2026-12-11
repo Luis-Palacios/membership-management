@@ -32,3 +32,10 @@ NAMING_CONVENTION = {
 
 class MemberManagementBase(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
+
+
+class NonTenantBase(DeclarativeBase):
+    """For the tables that are not tenant data (`churches`): same metadata, so Alembic sees them, but
+    none of the tenant columns and keys."""
+
+    metadata = MemberManagementBase.metadata
