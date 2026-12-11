@@ -37,6 +37,10 @@ class PooledDbSettings(BaseDbSettings):
     """
 
     database_url: AnyUrl
+    # Only the members DB uses it (Alembic, the migrate task and the seed): the owner role, which
+    # bypasses Row Level Security and may change the schema. Unset: they use `database_url` (the
+    # deployed migrate task is already given the owner's URL as MEMBERS_DATABASE_URL).
+    migration_database_url: AnyUrl | None = None
 
     # Time to establish a new connection before giving up.
     db_connect_timeout_seconds: int = 5

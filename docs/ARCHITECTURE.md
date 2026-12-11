@@ -35,7 +35,15 @@ Rules and contracts: `docs/specs/multi-tenancy.md` (workspace repo); this side:
   watchers, deliveries, purges); an event is handled in its own church. Calls to auth-server send the church
   (`GET /internal/users/with-permission?church=`, `POST /internal/users/permissions {churchId, userIds}`), and
   every email and push payload carries `churchId`.
-- **Not yet (part 2):** row-level security, the `membership_app` role and `set_config('app.church_id')`.
+- **Row Level Security (part 2).** `data/rls.py` holds the policy and the tables without RLS, each with its
+  reason (`churches`, `outbox_events`, `alembic_version`). Every other tenant table has RLS enabled (not
+  forced) and one policy `church_id = current_setting('app.church_id', true)` for both `USING` and
+  `WITH CHECK`, so a query that forgets the church, or runs with none set, sees no rows and cannot write
+  another church's. The session sets `app.church_id` (transaction-local) when a transaction begins and
+  again whenever the tenant context changes. The API and worker connect as `members_app` (owns nothing, no
+  BYPASSRLS); `members_owner` owns the tables and runs migrations, which bypass RLS so backfills work.
+  `MEMBERS_MIGRATION_DATABASE_URL` points Alembic and the seed at the owner; unset, they use
+  `MEMBERS_DATABASE_URL`. `churches` stays writable by the app role for `PUT /internal/churches/{id}`.
 
 ## Permissions (built)
 

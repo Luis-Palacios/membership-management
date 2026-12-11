@@ -4,9 +4,11 @@ import argparse
 import sys
 from datetime import date
 
-from sqlalchemy import func, select
+from sqlalchemy import create_engine, func, select
+from sqlalchemy.orm import Session
 
-from membership_management.data.database import MemberManagementBase, MembershipSessionLocal
+from membership_management.data.config import settings
+from membership_management.data.database import MemberManagementBase
 from membership_management.data.seed.runner import DEFAULT_RNG_SEED, SeedRefusedError, run
 
 
@@ -19,7 +21,10 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    with MembershipSessionLocal() as session:
+    # As the owner role (MEMBERS_MIGRATION_DATABASE_URL, else the one URL): truncating needs it, and
+    # counting every church's rows needs the role Row Level Security doesn't filter.
+    engine = create_engine(str(settings.migration_database_url or settings.database_url))
+    with Session(engine) as session:
         try:
             run(session, reset=args.reset, rng_seed=args.rng_seed, today=args.today)
         except SeedRefusedError as exc:

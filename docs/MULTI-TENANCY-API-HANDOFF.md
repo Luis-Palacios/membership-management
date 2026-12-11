@@ -32,14 +32,14 @@ Part 1:
 | 5. Internal routes (`PUT /internal/churches/{id}`, accepted-invite) and the seed | [x] | 2ba7f4c |
 | 6. Docs | [x] | f70d5c8 |
 
-Part 2 (a later session, **not started**):
+Part 2 (the app role is the existing `members_app`, see *Part 2 decisions*):
 
 | Stage | Status | Commit |
 | --- | --- | --- |
-| 7. `membership_app` role, grants, RLS and one policy per tenant table (migration 4) | [ ] | |
-| 8. `set_config('app.church_id', …, true)` at the start of every transaction (API and worker) | [ ] | |
-| 9. The coverage test (every table has `church_id`, RLS and its policy, or is on the non-RLS list), tests run as `membership_app` | [ ] | |
-| 10. `MEMBERS_MIGRATION_DATABASE_URL` (Alembic and the migrate task use the owner), local init script, docs | [ ] | |
+| 7. RLS and one `tenant_isolation` policy per tenant table (migration `b8d4e6a2c917`), the no-RLS list in `data/rls.py` | [x] | 9d85694 |
+| 8. `app.church_id` set by a session `after_begin` hook (and re-synced on context change, savepoint rollback, flush) | [x] | 577841f |
+| 9. The coverage test and the RLS tests, run as the app role; a startup warning when the role bypasses RLS | [x] | fe3fc18 |
+| 10. `MEMBERS_MIGRATION_DATABASE_URL` (Alembic and the seed use the owner), local setup, docs | [x] | (this commit) |
 
 ### Decisions and deviations
 
@@ -144,6 +144,96 @@ Notes from the part 1 review (stages 8-10):
 - The composite many-to-one relationships from `tenant_keys.py` would null `church_id` if one is set
   to `None` in the ORM. Nothing does today; keep it that way.
 
-Spec rules 26-28, *Contracts, Database roles*. Not touched in part 1, which only prepares for it:
-every tenant table has `church_id`, raw SQL names it, and the worker already runs one church at a
-time.
+Spec rules 26-29, *Contracts, Database roles*. Built in stages 7-10, see below.
+
+### Part 2 decisions
+
+- **The app role is `members_app`, not `membership_app`.** It already exists in production RDS and
+  in the local compose Postgres (`management-infra/postgres/rds/setup-databases.sh`,
+  `postgres/initdb/01-databases.sh`, not edited): `members_owner` owns the database and the tables and
+  runs migrations; `members_app` has CONNECT, schema USAGE and, through `ALTER DEFAULT PRIVILEGES FOR
+  ROLE members_owner`, SELECT/INSERT/UPDATE/DELETE on every table the owner creates and USAGE/SELECT
+  on sequences. A plain role: no BYPASSRLS, no ownership.
+- **No grants in the migration.** The default privileges already cover every new table, so the
+  migration names no role (nothing to configure). A table the owner created before the default
+  privileges existed would need a one-off `GRANT`; not the case in prod or in compose.
+- **`churches` keeps write access for the app role.** `PUT /internal/churches/{id}` creates and
+  updates churches through the API, so `members_app` needs INSERT/UPDATE on it. The spec's "select
+  only" would need that route to run as another role; kept simple, written in `NO_RLS_TABLES`. It
+  holds no tenant data, only settings, and the route is behind the internal token.
+- **RLS is ENABLEd, not FORCEd.** The owner role (migrations, the backfills, the seed) must bypass it
+  (spec rule 27), and FORCE would filter the owner too. Safe because the app role owns no table; a test
+  checks that, and the API logs a warning at startup if its role is a superuser, has BYPASSRLS or
+  owns the tables (`rls_bypass_reason`).
+- **One policy per table**, named `tenant_isolation`: `USING (church_id = current_setting('app.church_id',
+  true))` and the same `WITH CHECK`. 46 tables. Without RLS, listed with reasons in
+  `data/rls.py::NO_RLS_TABLES`: `churches`, `outbox_events` (worker-only; its rows are handled with
+  the church set), `alembic_version`.
+- **`app.church_id` is set by the session**, not the dependency: `after_begin` sets it when a
+  transaction begins, and it is set again before the next statement or flush when the tenant context
+  changed since (`use_church` inside a transaction the dependency began before the church was known;
+  `link_member_by_accepted_invite`) or a rolled-back savepoint undid it. It is remembered in
+  `session.info`, so a transaction costs one extra statement. No church in the context sets `''`: no
+  rows. The worker needs nothing else: every transaction runs inside `use_church`.
+- **`MEMBERS_MIGRATION_DATABASE_URL`** (optional): Alembic's `env.py` and the seed use it when set,
+  else `MEMBERS_DATABASE_URL`. The prod migrate task already receives the owner's URL as
+  `MEMBERS_DATABASE_URL`, so it works unchanged (and the app's service gets the `members_app` URL as
+  `MEMBERS_DATABASE_URL`: that is the one change for infra, below). The seed uses the owner because
+  it truncates and counts every church.
+- **Tests run as the app role.** `CARE_TEST_DATABASE_URL` must be a role without BYPASSRLS that owns
+  nothing (`tests/test_rls.py` fails otherwise) on a scratch database migrated as the owner. The
+  `a7d3c5e1f942` backfill test needed no change (the session sets the church).
+
+### What management-infra needs
+
+- The ECS service (API and worker) must get a `MEMBERS_DATABASE_URL` that is the **`members_app`**
+  URL (its SSM parameter `/ekklesiaio/prod/rds/members_app_password`), not the owner's. The migrate
+  task keeps the owner URL as `MEMBERS_DATABASE_URL` (`MIGRATE_MEMBERS_DATABASE_URL`). If the service
+  currently connects as the owner, RLS is on but bypassed (the startup warning says so).
+- Deploy order: run the migrate task (adds RLS) before or with the service switch; with the service
+  still on the owner role nothing breaks, it just isn't filtered yet. Switching the service to
+  `members_app` is safe only on this version (older ones don't set `app.church_id` and would see no
+  rows).
+- Nothing in `setup-databases.sh` / `01-databases.sh` needs to change.
+
+### Local setup (the user does this; nothing here touched the dev DB or `.env`)
+
+The compose init script (`01-databases.sh`) only runs on an empty volume, so the existing dev Postgres
+(`my-postgres`, database `ekklesiaio-members-management`, owned by the superuser `postgres`) needs the
+app role created by hand. Simplest, reusing `postgres` as the owner (a superuser bypasses RLS, which
+is what the owner should do):
+
+```sql
+-- as postgres, connected to the postgres database
+CREATE ROLE members_app LOGIN PASSWORD '<choose one>';
+GRANT CONNECT ON DATABASE "ekklesiaio-members-management" TO members_app;
+
+-- as postgres, connected to "ekklesiaio-members-management"
+GRANT USAGE ON SCHEMA public TO members_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO members_app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO members_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO members_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO members_app;
+```
+
+Then in `.env` (the app runs as `members_app`, Alembic and the seed as `postgres`):
+
+```
+MEMBERS_DATABASE_URL=postgresql+psycopg://members_app:<pw>@127.0.0.1:5432/ekklesiaio-members-management
+MEMBERS_MIGRATION_DATABASE_URL=postgresql+psycopg://postgres:<pw>@127.0.0.1:5432/ekklesiaio-members-management
+```
+
+(Keep the password-less/`127.0.0.1` form as before.) Then `uv run alembic upgrade head`. For tests,
+make a scratch database (its name must contain `scratch` or `test`) owned by `postgres`, repeat the
+GRANT / ALTER DEFAULT PRIVILEGES block in it, migrate it with the `postgres` URL, and point
+`CARE_TEST_DATABASE_URL` at it with the `members_app` URL. To match prod exactly, create
+`members_owner` (CREATE ROLE ... LOGIN; `ALTER DATABASE ... OWNER TO members_owner`; `REASSIGN OWNED BY
+postgres TO members_owner` only on a scratch DB) instead of reusing `postgres`.
+
+### Part 2 checks (scratch roles `mt_owner` / `mt_app`, database `mt-scratch-rls`)
+
+See the commit messages and the report: the migration chain runs from an empty database as the
+owner, `alembic check` is clean, `downgrade -1` / `upgrade head` round-trips, and the full suite
+passes as `mt_app`.

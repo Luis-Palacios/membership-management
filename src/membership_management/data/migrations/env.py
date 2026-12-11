@@ -17,7 +17,9 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 target_metadata = MemberManagementBase.metadata
-DATABASE_URL = str(settings.database_url)
+# The owner role when MEMBERS_MIGRATION_DATABASE_URL is set (the app's own URL is the restricted role);
+# otherwise the one URL, as the deployed migrate task has it.
+DATABASE_URL = str(settings.migration_database_url or settings.database_url)
 
 # Any fixed number works; it only has to be the same for every migrate run against this database
 # (advisory locks are per database, so auth-server's own key never meets this one).
