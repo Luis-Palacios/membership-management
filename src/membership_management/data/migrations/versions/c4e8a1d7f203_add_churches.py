@@ -2,7 +2,7 @@
 
 The church is the tenant (multi-tenancy spec, rules 1 and 20). The settings that were environment
 variables (CHURCH_TIMEZONE, GUEST_GROUPS_ENABLED, REPORT_REMINDER_DAY, REPORT_REMINDER_TIME) become
-columns, and Petra Managua's row is seeded from them.
+columns, and Petra Managua's row is seeded with its production values (hard-coded, no environment).
 
 Revision ID: c4e8a1d7f203
 Revises: a7d3c5e1f942
@@ -15,9 +15,6 @@ from datetime import time
 
 import sqlalchemy as sa
 from alembic import op
-from pydantic_settings import BaseSettings, SettingsConfigDict
-
-from membership_management.env_file import ENV_FILE
 
 # revision identifiers, used by Alembic.
 revision: str = "c4e8a1d7f203"
@@ -27,19 +24,6 @@ depends_on: str | Sequence[str] | None = None
 
 # Auth-server's organization id for the first church (spec, rule 3).
 PETRA_MANAGUA = "petra-managua"
-
-
-class _CurrentSettings(BaseSettings):
-    """Today's values, read the way ApiSettings and NotificationSettings read them (the same variable
-    names and defaults), so the seed carries over whatever this deployment runs with. A migration task
-    that doesn't get these variables seeds the defaults: `PUT /internal/churches/petra-managua` fixes it."""
-
-    model_config = SettingsConfigDict(env_file=ENV_FILE, env_file_encoding="utf-8", extra="ignore")
-
-    church_timezone: str = "America/Managua"
-    guest_groups_enabled: bool = False
-    report_reminder_day: int = 6
-    report_reminder_time: time = time(8, 0)
 
 
 def upgrade() -> None:
@@ -58,16 +42,17 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_churches")),
     )
-    current = _CurrentSettings()
+    # Deterministic: Petra Managua's production values, whatever the migrate task's environment holds.
+    # `PUT /internal/churches/petra-managua` changes them later.
     op.bulk_insert(
         churches,
         [
             {
                 "id": PETRA_MANAGUA,
-                "timezone": current.church_timezone,
-                "guest_groups_enabled": current.guest_groups_enabled,
-                "report_reminder_day": current.report_reminder_day,
-                "report_reminder_time": current.report_reminder_time,
+                "timezone": "America/Managua",
+                "guest_groups_enabled": True,
+                "report_reminder_day": 6,  # ISO weekday, Saturday
+                "report_reminder_time": time(8, 0),
             }
         ],
     )

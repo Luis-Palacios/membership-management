@@ -11,12 +11,15 @@ from unittest.mock import patch
 import httpx
 from care_db_support import CareDbTestCase
 from sqlalchemy import select
+from sqlalchemy.orm import sessionmaker
 
 from membership_management.data.notifications.models import NotificationDelivery
 from membership_management.data.outbox.models import OutboxEvent
 from membership_management.data.tenancy import use_church
 from membership_management.notifications import auth_server
 from membership_management.notifications.deliveries import NotificationRequest, create_deliveries
+from membership_management.notifications.sender import SendOutcome
+from membership_management.notifications.sending import send_due_deliveries
 
 
 class AuthServerCallsTest(unittest.TestCase):
@@ -72,3 +75,45 @@ class DeliveryPayloadTest(CareDbTestCase):
             self.assertEqual(1, create_deliveries(self.db, event.id, [request]))
             payload = self.db.scalars(select(NotificationDelivery.payload)).one()
         self.assertEqual({"to": "a", "churchId": "petra-sur"}, payload)
+
+
+class PendingDeliveryChurchTest(CareDbTestCase):
+    def test_a_delivery_queued_without_churchid_is_sent_with_it(self) -> None:
+        sur = self.other_church()
+        sent: list[dict] = []
+
+        class Recorder:
+            def send(self, payload, idempotency_key):  # noqa: ANN001, ANN202
+                sent.append(dict(payload))
+                return SendOutcome("sent")
+
+        with use_church(sur):
+            event = OutboxEvent(
+                event_type="x",
+                schema_version=1,
+                aggregate_type="x",
+                aggregate_id=1,
+                payload={},
+                created_at=datetime.now(UTC),
+                next_attempt_at=datetime.now(UTC),
+                expires_at=datetime.now(UTC) + timedelta(days=1),
+            )
+            self.db.add(event)
+            self.db.flush()
+            # As stored before this deploy: the payload has no churchId.
+            self.db.add(
+                NotificationDelivery(
+                    source_event_id=event.id,
+                    recipient_user_id="u1",
+                    category="report_conversation",
+                    channel="email",
+                    template="t",
+                    payload={"to": "a"},
+                    next_attempt_at=datetime.now(UTC) - timedelta(hours=1),
+                    expires_at=datetime.now(UTC) + timedelta(days=1),
+                )
+            )
+            self.db.flush()
+        sessions = sessionmaker(bind=self.connection, join_transaction_mode="create_savepoint")
+        send_due_deliveries(sessions, Recorder(), sur)
+        self.assertEqual([{"to": "a", "churchId": "petra-sur"}], sent)

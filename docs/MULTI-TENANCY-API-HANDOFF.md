@@ -76,10 +76,8 @@ Part 2 (a later session, **not started**):
     either order); no separate single-column index where `UNIQUE (church_id, id)` already leads.
   - The tenant dependency is `async` and reads the church with the request's own session, so a context
     variable set there reaches the sync routes.
-  - The migration that seeds `petra-managua` reads `CHURCH_TIMEZONE`, `GUEST_GROUPS_ENABLED` and
-    `REPORT_REMINDER_*` from the environment at migration time, once. A migrate task without them seeds
-    the defaults (America/Managua, guest groups off, Saturday 08:00): fix with
-    `PUT /internal/churches/petra-managua`. The settings classes no longer have those fields.
+  - The migration seeds `petra-managua` with fixed production values (see *Review fixes*), not from the
+    environment. The settings classes no longer have the old fields.
   - `church_id` was added with a server default for the backfill, then the default dropped.
   - The composite keys migration works by reflection (no list of tables); `alembic check` is clean.
   - Worker claims, throttles and purges are per church; `claim()` requires `church_id`. The care owners
@@ -89,10 +87,25 @@ Part 2 (a later session, **not started**):
 - **Checks run (scratch DB `mt-scratch` on the local server):** `alembic check` clean; `downgrade -1` and
   `upgrade head` round-trip for the `church_id` and the composite-keys migrations, also on a copy of the
   dev DB with real data (55 members, 7 outbox events; all backfilled to `petra-managua`).
-- **Other repos:** staff-app reads the new `/me` and the error codes `no_active_church` and
-  `church_not_set_up`; auth-server must serve the `church` query / `churchId` body above and add the
-  `church` claim and `roles`; infra: nothing for part 1, but a migrate task needs the four settings once
-  if the seed should not use defaults.
+- **For the other repos:**
+  - staff-app reads the new `/me` and the error codes `no_active_church` and `church_not_set_up`.
+  - auth-server serves the `church` query / `churchId` body above and adds the `church` claim and
+    `roles`. `reportReminderDay` is an ISO weekday, **1-7** (1 Monday, 6 Saturday, 7 Sunday), and
+    `reportReminderTime` is a local `HH:MM` with no UTC offset (422 otherwise).
+  - management-infra / deploy: **after `d2b7f09a5e41` and `f1a9c3e7b520` an old API or worker fails
+    every insert and upsert** (no `church_id`, composite conflict targets). Stop the old
+    membership-management service (API and worker, scale to 0) **before** the migrate task runs, then
+    start the new version. The migrate task needs no church variables.
+
+### Review fixes
+
+- Seed: `c4e8a1d7f203` no longer reads the environment. It inserts `petra-managua` with timezone
+  `America/Managua`, guest groups **on**, reminder day 6 (ISO Saturday), time 08:00.
+  `PUT /internal/churches/petra-managua` changes them later. `.env.example` and ARCHITECTURE say so.
+- ISO weekdays 1-7 kept for `reportReminderDay` (schema and CHECK).
+- Pending deliveries: `notifications/sending.py` sends `{**payload, "churchId": row.church_id}`, so
+  deliveries queued before the deploy still carry the church (test: `PendingDeliveryChurchTest`).
+- `ChurchSettingsSchema.report_reminder_time` refuses a time with a UTC offset (422).
 
 ## Contract
 
@@ -119,6 +132,17 @@ Part 2 (a later session, **not started**):
 - Email and push payloads (`POST /internal/notifications`) carry `churchId`.
 
 ## Part 2, for later sessions
+
+Notes from the part 1 review (stages 8-10):
+
+- Set `app.church_id` in a session `after_begin` hook, from the context variable, not once at the
+  start of the request: the tenant dependency reads `churches` first, and some routes commit
+  mid-request (e.g. `link_member_by_accepted_invite`), which starts a new transaction.
+- The `a7d3c5e1f942` backfill test and the `data/seed/__main__.py` table counts will need a church
+  set while running as `membership_app`.
+- An uncorrelated `exists()` isn't covered by the ORM criteria; RLS covers it.
+- The composite many-to-one relationships from `tenant_keys.py` would null `church_id` if one is set
+  to `None` in the ORM. Nothing does today; keep it that way.
 
 Spec rules 26-28, *Contracts, Database roles*. Not touched in part 1, which only prepares for it:
 every tenant table has `church_id`, raw SQL names it, and the worker already runs one church at a

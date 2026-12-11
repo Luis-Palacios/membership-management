@@ -1,7 +1,7 @@
 from datetime import time
 from typing import Annotated
 
-from pydantic import EmailStr, Field
+from pydantic import EmailStr, Field, field_validator
 
 from membership_management.api.schemas.base import CamelModel
 from membership_management.api.schemas.members import UserId
@@ -29,6 +29,14 @@ class ChurchSettingsSchema(CamelModel):
     guest_groups_enabled: bool = False
     report_reminder_day: Annotated[int, Field(ge=1, le=7)] = 6
     report_reminder_time: time = time(8, 0)
+
+    @field_validator("report_reminder_time")
+    @classmethod
+    def _local_time_only(cls, value: time) -> time:
+        # The church's local wall-clock time (HH:MM): an offset would mean something else.
+        if value.tzinfo is not None:
+            raise ValueError("must be a local time without a UTC offset")
+        return value
 
 
 class ChurchSchema(ChurchSettingsSchema):

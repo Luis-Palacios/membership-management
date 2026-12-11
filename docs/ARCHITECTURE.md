@@ -14,7 +14,8 @@ Rules and contracts: `docs/specs/multi-tenancy.md` (workspace repo); this side:
 - **The church row.** `churches` (`id` slug, `timezone`, `guest_groups_enabled`, `report_reminder_day`,
   `report_reminder_time`) holds what used to be environment settings; `church_today()` and friends read the
   current church's timezone. A church is created or changed with `PUT /internal/churches/{id}` (400
-  `invalid_timezone`); `petra-managua` is seeded by the migration.
+  `invalid_timezone`); `petra-managua` is seeded by the migration with fixed values (America/Managua, guest groups on, ISO
+  day 6, 08:00).
 - **Every tenant table has `church_id`** (NOT NULL, no default; all tables but `churches` and
   `alembic_version`). Unique keys are per church, `UNIQUE (church_id, id)` is on every table with an `id`, and
   every foreign key is composite `(x_id, church_id) -> (id, church_id)`: the database refuses a reference

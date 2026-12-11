@@ -101,7 +101,9 @@ def _send_due_deliveries(
                 _count(stats, "suppressed", fenced_update(session, DELIVERIES, row, status="suppressed"))
                 session.commit()
                 continue
-            payload = dict(delivery.payload)
+            # The church comes from the row, so a delivery queued before the payload carried it still
+            # goes out with it (auth-server answers 400 church_required without).
+            payload = {**delivery.payload, "churchId": delivery.church_id}
             channel = delivery.channel
         try:
             outcome = sender.send(payload, idempotency_key(row.id))

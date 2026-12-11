@@ -82,3 +82,12 @@ class InternalChurchTest(CareDbTestCase):
             headers=HEADERS,
         )
         self.assertEqual(422, missing.status_code)
+
+    def test_a_reminder_time_with_an_offset_is_refused(self) -> None:
+        response = self.client.put(
+            "/internal/churches/petra-lima",
+            json={**SETTINGS, "reportReminderTime": "09:30+02:00"},
+            headers=HEADERS,
+        )
+        self.assertEqual(422, response.status_code)
+        self.assertIsNone(self.db.get(Church, "petra-lima"))
