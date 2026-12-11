@@ -83,7 +83,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="Membership Management API",
-    description="Church membership management: membership applications, members, small groups and reports",
+    description="Church membership management: members, small groups and reports",
     summary="API for church membership management",
     version="1.0.0",
     debug=settings.debug,
@@ -216,9 +216,9 @@ async def liveness_check() -> dict[str, str]:
 
 @app.get("/health")
 def health_check(response: Response) -> dict[str, object]:
-    # Each DB is pinged separately (not through a request session), so the body says *which* one is
-    # down. Checked one after the other, so the worst case is about both connect timeouts combined
-    # -- keep the load balancer's health-check timeout above that.
+    # The DB is pinged directly (not through a request session), so the body names it when it is
+    # down. The worst case is about its connect timeout -- keep the load balancer's health-check
+    # timeout above that.
     databases = {
         "members": _check_database("members", members_engine),
     }

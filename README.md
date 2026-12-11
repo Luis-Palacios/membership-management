@@ -63,7 +63,7 @@ Request/DB timeouts (connect, query, pool, request, keep-alive, graceful-shutdow
 
 ## Seeding the members database
 
-`src/membership_management/data/seed/` fills the members PostgreSQL database with realistic development/demo data set in Managua, Nicaragua: 55 members (Nicaraguan names, `+505` phones, landmark-style Managua addresses, `@example.com` emails), 5 small groups (`GP - #1` … `GP - #5`) with 8–10 active members each including one leader and one co-leader, some membership history (promotions, transfers, members who left), and the last 8 weeks of small-group reports with attendance. The assimilation SQL Server database is never touched.
+`src/membership_management/data/seed/` fills the members PostgreSQL database with realistic development/demo data set in Managua, Nicaragua: 55 members (Nicaraguan names, `+505` phones, landmark-style Managua addresses, `@example.com` emails), 5 small groups (`GP - #1` … `GP - #5`) with 8–10 active members each including one leader and one co-leader, some membership history (promotions, transfers, members who left), and the last 8 weeks of small-group reports with attendance.
 
 Apply the migrations first (`uv run alembic upgrade head`), then from the repository root:
 

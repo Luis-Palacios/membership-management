@@ -68,3 +68,6 @@ tests (`uv run python -m unittest discover -s tests`; the DB tests need `CARE_TE
   "points to the assimilation DB"); columns untouched.
 - `.env` (local, untracked) still has `ASSIMILATION_*`; it is ignored (`extra="ignore"`), delete the
   lines by hand.
+- Review fixes (spec review): the OpenAPI `description` in `api/main.py` no longer lists membership
+  applications; the `/health` comment talks about one DB; `README.md` (seed paragraph) and
+  `CLAUDE.md` (`lifespan` disposes only the members engine) no longer mention the legacy DB.
