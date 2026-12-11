@@ -33,7 +33,8 @@ class CareLogConversationComment(MemberManagementBase):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     conversation: Mapped["CareLogConversation"] = relationship(back_populates="comments")
-    author: Mapped["Member"] = relationship()
+    # Every composite foreign key shares `church_id`: relationships writing it together say so.
+    author: Mapped["Member"] = relationship(overlaps="comments,conversation")
     revisions: Mapped[list["CareLogConversationCommentRevision"]] = relationship(
         back_populates="comment", cascade="all, delete-orphan", passive_deletes=True
     )

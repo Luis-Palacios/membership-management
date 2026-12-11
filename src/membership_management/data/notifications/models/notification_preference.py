@@ -4,6 +4,7 @@ from sqlalchemy import Boolean, DateTime, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from membership_management.data.database import MemberManagementBase
+from membership_management.data.tenancy import church_id_for_insert
 
 
 class NotificationPreference(MemberManagementBase):
@@ -12,6 +13,8 @@ class NotificationPreference(MemberManagementBase):
 
     __tablename__ = "notification_preferences"
 
+    # Per church (multi-tenancy spec, rule 22): someone in two churches sets them in each.
+    church_id: Mapped[str] = mapped_column(String, primary_key=True, default=church_id_for_insert)
     user_id: Mapped[str] = mapped_column(String, primary_key=True)  # auth-server user id, no FK
     category: Mapped[str] = mapped_column(String(32), primary_key=True)  # report_conversation
     channel: Mapped[str] = mapped_column(String(16), primary_key=True)  # email | push

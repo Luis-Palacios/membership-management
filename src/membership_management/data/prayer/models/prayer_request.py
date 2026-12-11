@@ -140,7 +140,7 @@ class PrayerRequest(MemberManagementBase):
     )
 
     small_group: Mapped["SmallGroup | None"] = relationship()
-    source_report: Mapped["SmallGroupReport | None"] = relationship()
+    source_report: Mapped["SmallGroupReport | None"] = relationship(overlaps="small_group")
     author: Mapped["Member"] = relationship(foreign_keys=[author_member_id])
     people: Mapped[list["PrayerRequestPerson"]] = relationship(
         back_populates="prayer_request",

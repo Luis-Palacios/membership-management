@@ -63,4 +63,7 @@ class Member(MemberManagementBase):
 
 # Email is unique ignoring case (A@x.com and a@x.com are one address); the casing people typed is
 # kept as stored. Any lookup by email must compare lower(email) so it can use this index.
-Index("uq_members_email_lower", func.lower(Member.email), unique=True)
+#
+# Per church, like every unique key (the other uniques get `church_id` from `data/tenant_keys.py`; this
+# index is made after the class, so it names it itself).
+Index("uq_members_email_lower", Member.church_id, func.lower(Member.email), unique=True)

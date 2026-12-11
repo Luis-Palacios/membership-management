@@ -125,8 +125,14 @@ class SmallGroupMember(MemberManagementBase):
     )
 
     member: Mapped["Member | None"] = relationship()
-    guest: Mapped["Guest | None"] = relationship()
-    small_group: Mapped[SmallGroup] = relationship(foreign_keys=[small_group_id])
+    guest: Mapped["Guest | None"] = relationship(overlaps="member")
+    # Two foreign keys run to small_groups (the plain one and the (id, audience) one, both with
+    # `church_id` added by data/tenant_keys.py): say which column joins.
+    small_group: Mapped[SmallGroup] = relationship(
+        foreign_keys=[small_group_id],
+        primaryjoin="and_(SmallGroupMember.small_group_id == SmallGroup.id,"
+        " SmallGroupMember.church_id == SmallGroup.church_id)",
+    )
 
     @classmethod
     def for_group(

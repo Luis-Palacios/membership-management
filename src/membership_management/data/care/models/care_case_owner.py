@@ -26,4 +26,5 @@ class CareCaseOwner(MemberManagementBase):
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     care_case: Mapped["CareCase"] = relationship(back_populates="owners")
-    member: Mapped["Member"] = relationship()
+    # Every composite foreign key shares `church_id`: relationships writing it together say so.
+    member: Mapped["Member"] = relationship(overlaps="care_case,owners")

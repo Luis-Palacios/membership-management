@@ -74,7 +74,9 @@ def create_deliveries(session: Session, source_event_id: int, requests: Sequence
     inserted = session.execute(
         insert(NotificationDelivery)
         .values(rows)
-        .on_conflict_do_nothing(index_elements=["source_event_id", "recipient_user_id", "channel"])
+        .on_conflict_do_nothing(
+            index_elements=["church_id", "source_event_id", "recipient_user_id", "channel"]
+        )
         .returning(NotificationDelivery.id)
     )
     return len(inserted.all())

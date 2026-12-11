@@ -27,5 +27,6 @@ class CareCasePerson(MemberManagementBase):
     guest_id: Mapped[int | None] = mapped_column(ForeignKey("guests.id"), index=True)
 
     care_case: Mapped["CareCase"] = relationship(back_populates="people")
-    member: Mapped["Member | None"] = relationship()
-    guest: Mapped["Guest | None"] = relationship()
+    # Every composite foreign key shares `church_id`: relationships writing it together say so.
+    member: Mapped["Member | None"] = relationship(overlaps="care_case,people")
+    guest: Mapped["Guest | None"] = relationship(overlaps="care_case,member,people")

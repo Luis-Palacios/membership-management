@@ -50,7 +50,7 @@ def trigger_report_reminder(session: Session, church: ChurchContext, now: dateti
         claimed = session.scalar(
             insert(ReportReminderRun)
             .values(church_id=church.id, week_start=week_start)
-            .on_conflict_do_nothing(index_elements=["week_start"])
+            .on_conflict_do_nothing(index_elements=["church_id", "week_start"])
             .returning(ReportReminderRun.week_start)
         )
         if claimed is None:  # another sweep already triggered this week

@@ -42,5 +42,5 @@ class SmallGroupReportAttendance(MemberManagementBase):
     observation: Mapped[str | None] = mapped_column(Text)
 
     report: Mapped["SmallGroupReport"] = relationship(back_populates="attendances")
-    member: Mapped["Member | None"] = relationship()
-    guest: Mapped["Guest | None"] = relationship()
+    member: Mapped["Member | None"] = relationship(overlaps="attendances,report")
+    guest: Mapped["Guest | None"] = relationship(overlaps="attendances,member,report")

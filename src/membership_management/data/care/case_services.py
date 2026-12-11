@@ -996,7 +996,7 @@ def mark_read(session: Session, care_id: int, user_id: str) -> None:
     statement = pg_insert(CareCaseRead).values(care_case_id=care_id, user_id=user_id, last_read_at=last)
     session.execute(
         statement.on_conflict_do_update(
-            index_elements=[CareCaseRead.care_case_id, CareCaseRead.user_id],
+            index_elements=[CareCaseRead.church_id, CareCaseRead.care_case_id, CareCaseRead.user_id],
             set_={"last_read_at": func.greatest(CareCaseRead.last_read_at, statement.excluded.last_read_at)},
         )
     )

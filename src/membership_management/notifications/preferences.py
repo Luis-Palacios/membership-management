@@ -19,7 +19,7 @@ def set_enabled(session: Session, user_id: str, category: str, channel: str, *, 
     )
     session.execute(
         statement.on_conflict_do_update(
-            index_elements=["user_id", "category", "channel"],
+            index_elements=["church_id", "user_id", "category", "channel"],
             set_={"enabled": statement.excluded.enabled, "updated_at": statement.excluded.updated_at},
         )
     )

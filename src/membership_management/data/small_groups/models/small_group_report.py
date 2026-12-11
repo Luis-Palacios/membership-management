@@ -88,7 +88,7 @@ class SmallGroupReport(MemberManagementBase):
     )
 
     small_group: Mapped["SmallGroup"] = relationship()
-    no_meeting_week: Mapped["SmallGroupNoMeetingWeek | None"] = relationship()
+    no_meeting_week: Mapped["SmallGroupNoMeetingWeek | None"] = relationship(overlaps="small_group")
     submitted_by: Mapped["Member | None"] = relationship(foreign_keys=[submitted_by_member_id])
     started_by: Mapped["Member"] = relationship(foreign_keys=[started_by_member_id])
     last_edited_by: Mapped["Member | None"] = relationship(foreign_keys=[last_edited_by_member_id])

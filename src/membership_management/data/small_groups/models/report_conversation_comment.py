@@ -34,7 +34,7 @@ class ReportConversationComment(MemberManagementBase):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     conversation: Mapped["ReportConversation"] = relationship(back_populates="comments")
-    author: Mapped["Member"] = relationship()
+    author: Mapped["Member"] = relationship(overlaps="comments,conversation")
     revisions: Mapped[list["ReportConversationCommentRevision"]] = relationship(
         back_populates="comment", cascade="all, delete-orphan", passive_deletes=True
     )

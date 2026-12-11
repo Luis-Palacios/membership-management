@@ -67,7 +67,7 @@ def create_entries(
     session.execute(
         insert(UserNotification)
         .values(rows)
-        .on_conflict_do_nothing(index_elements=["source_event_id", "user_id"])
+        .on_conflict_do_nothing(index_elements=["church_id", "source_event_id", "user_id"])
     )
     # One read for new and already-stored rows alike (our own insert is visible in this transaction).
     n = UserNotification

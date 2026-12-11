@@ -41,5 +41,5 @@ class SmallGroupRosterPosition(MemberManagementBase):
     position: Mapped[int] = mapped_column(Integer)
 
     member: Mapped["Member | None"] = relationship()
-    guest: Mapped["Guest | None"] = relationship()
-    small_group: Mapped[SmallGroup] = relationship()
+    guest: Mapped["Guest | None"] = relationship(overlaps="member")
+    small_group: Mapped[SmallGroup] = relationship(overlaps="guest,member")

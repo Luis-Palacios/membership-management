@@ -1,4 +1,6 @@
-from sqlalchemy import Engine, MetaData, String, event
+from typing import Any
+
+from sqlalchemy import Engine, MetaData, String, Table, event
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
@@ -12,6 +14,7 @@ from sqlalchemy.orm import (
 from membership_management.data.config import settings
 from membership_management.data.pooled_engine import create_pooled_engine
 from membership_management.data.tenancy import church_id_for_insert, current_church_id_or_none
+from membership_management.data.tenant_keys import make_tenant_keys
 
 engine: Engine = create_pooled_engine(
     settings,
@@ -50,6 +53,13 @@ class MemberManagementBase(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
     church_id: Mapped[str] = mapped_column(String, default=church_id_for_insert)
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:  # noqa: ANN401
+        super().__init_subclass__(**kwargs)
+        table = cls.__dict__.get("__table__")
+        if isinstance(table, Table):
+            # Composite foreign keys and per-church uniques, for every model (data/tenant_keys.py).
+            make_tenant_keys(table)
 
 
 @event.listens_for(Session, "do_orm_execute")
