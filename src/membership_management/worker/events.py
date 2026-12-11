@@ -209,7 +209,7 @@ def _process_due_events(
     watcher_rows = [row for row in eligible if consumers[row.id].needs_watchers]
     if possible_watchers is None and watcher_rows:
         try:
-            possible_watchers = users_with_permissions(conversations.WATCHER_PERMISSIONS)
+            possible_watchers = users_with_permissions(church_id, conversations.WATCHER_PERMISSIONS)
         except AuthServerUnavailable as exc:
             _record_transient_for(sessions, watcher_rows, f"watchers: {exc.args[0]}", stats)
             watcher_ids = {r.id for r in watcher_rows}
@@ -253,7 +253,7 @@ def _process_due_events(
     perm_rows = [row for row in known if candidates[row.id]]
     if perm_rows:
         try:
-            perms = permissions_for(set().union(*(candidates[row.id] for row in perm_rows)))
+            perms = permissions_for(church_id, set().union(*(candidates[row.id] for row in perm_rows)))
         except AuthServerUnavailable as exc:
             _record_transient_for(sessions, perm_rows, f"permissions: {exc.args[0]}", stats)
             perm_ids = {r.id for r in perm_rows}
@@ -264,8 +264,8 @@ def _process_due_events(
     share_rows = [row for row in known if event_types[row.id] == care_sharing.CARE_LOG_SHARED]
     if share_rows:
         try:
-            elders = users_with_permissions(care_sharing.ELDER_PERMISSION)
-            care_all = users_with_permissions(care_sharing.CARE_ALL_PERMISSION)
+            elders = users_with_permissions(church_id, care_sharing.ELDER_PERMISSION)
+            care_all = users_with_permissions(church_id, care_sharing.CARE_ALL_PERMISSION)
         except AuthServerUnavailable as exc:
             _record_transient_for(sessions, share_rows, f"elders: {exc.args[0]}", stats)
             share_ids = {r.id for r in share_rows}

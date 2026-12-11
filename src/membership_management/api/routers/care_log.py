@@ -94,6 +94,7 @@ from membership_management.data.care.services import (
 from membership_management.data.members.models import Member
 from membership_management.data.small_groups.models import SmallGroup
 from membership_management.data.small_groups.results import PersonKey
+from membership_management.data.tenancy import current_church
 from membership_management.notifications.auth_server import AuthServerUnavailable, permissions_for
 from membership_management.worker.fast_path import run_fast_path
 
@@ -422,7 +423,7 @@ def post_audience(
     perms_by_user: dict[str, Perms] | None = {}
     if wanted:
         try:
-            perms_by_user = permissions_for(wanted)
+            perms_by_user = permissions_for(current_church().id, wanted)
         except (AuthServerUnavailable, RuntimeError, KeyError, ValueError) as exc:
             # Unreachable, not configured or an answer we can't read: unknown, never a 5xx.
             logger.warning("care log audience: permissions unavailable (%s)", type(exc).__name__)

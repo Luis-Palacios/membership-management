@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from membership_management.data.notifications.models import NotificationDelivery, NotificationPreference
+from membership_management.data.tenancy import current_church
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,7 @@ def create_deliveries(session: Session, source_event_id: int, requests: Sequence
     Returns how many rows were inserted."""
     if not requests:
         return 0
+    church_id = current_church().id
     pref = NotificationPreference
     off = {
         (user_id, category, channel)
@@ -62,7 +64,9 @@ def create_deliveries(session: Session, source_event_id: int, requests: Sequence
             "category": r.category,
             "channel": r.channel,
             "template": r.template,
-            "payload": dict(r.payload),
+            # Every email and push names its church, so auth-server builds links and checks the
+            # recipient's membership in that church (multi-tenancy spec, contracts).
+            "payload": {**r.payload, "churchId": church_id},
             "next_attempt_at": func.now(),
             "expires_at": r.not_after,
         }

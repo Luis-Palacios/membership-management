@@ -15,6 +15,7 @@ from membership_management.api.church_time import church_today
 from membership_management.data.care.models import CareCase, CareCaseEvent, CareCaseLink, CareLogSourceKind
 from membership_management.data.members.models import MemberStatus
 from membership_management.data.small_groups.models import SmallGroupReport, SmallGroupReportAttendance
+from membership_management.data.tenancy import use_church
 from membership_management.notifications.auth_server import AuthServerUnavailable
 
 REPORT_ELDER = {**ELDER, "smallGroupReports": ["view", "viewObservations", "delete"]}
@@ -246,7 +247,12 @@ class OwnerOptionsTest(CareRoutesTestCase):
             self.assertEqual(frozenset({"a"}), care_view_user_ids())
             self.assertEqual(frozenset({"a"}), care_view_user_ids())
             self.assertEqual(1, ask.call_count)
-            ask.assert_called_with(["care:view"])
+            ask.assert_called_with("petra-managua", ["care:view"])
+            # Another church's owners are another answer: asked again, with that church.
+            with use_church(self.other_church()):
+                self.assertEqual(frozenset({"a"}), care_view_user_ids())
+            self.assertEqual(2, ask.call_count)
+            ask.assert_called_with("petra-sur", ["care:view"])
         clear_cache()
         with (
             patch(

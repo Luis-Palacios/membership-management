@@ -27,8 +27,8 @@ Part 1:
 | --- | --- | --- |
 | 1. `churches` table, seed, model and service | [x] | 3643df0 |
 | 2. `church_id` on every table, the tenant context, claims, `/me`, church settings from the row, the worker's context | [x] | adf358d |
-| 3. Per-church unique constraints and composite keys | [x] | (this commit) |
-| 4. Church-aware worker, notifications and auth-server calls | [ ] | |
+| 3. Per-church unique constraints and composite keys | [x] | 34bcac2 |
+| 4. Church-aware worker, notifications and auth-server calls | [x] | (this commit) |
 | 5. Internal routes (`PUT /internal/churches/{id}`, accepted-invite) and the seed | [ ] | |
 | 6. Docs | [ ] | |
 

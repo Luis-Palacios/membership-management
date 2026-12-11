@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 
+from membership_management.data.tenancy import current_church
 from membership_management.notifications.auth_server import AuthServerUnavailable, users_with_permissions
 
 logger = logging.getLogger(__name__)
@@ -14,7 +15,7 @@ CACHE_SECONDS = 60.0
 CARE_VIEW = "care:view"
 
 _lock = threading.Lock()
-_cached: tuple[float, frozenset[str]] | None = None
+_cached: dict[str, tuple[float, frozenset[str]]] = {}  # per church: who holds care: view differs
 
 
 class OwnersUnavailableError(Exception):
@@ -22,23 +23,23 @@ class OwnersUnavailableError(Exception):
 
 
 def clear_cache() -> None:
-    global _cached
     with _lock:
-        _cached = None
+        _cached.clear()
 
 
 def care_view_user_ids() -> frozenset[str]:
-    """The ids of the users holding `care: view` (banned ones left out by auth-server)."""
-    global _cached
+    """The ids of the users holding `care: view` in the current church (banned ones left out)."""
+    church_id = current_church().id
     now = time.monotonic()
     with _lock:
-        if _cached is not None and now - _cached[0] < CACHE_SECONDS:
-            return _cached[1]
+        cached = _cached.get(church_id)
+        if cached is not None and now - cached[0] < CACHE_SECONDS:
+            return cached[1]
     try:
-        ids = frozenset(users_with_permissions([CARE_VIEW]))
+        ids = frozenset(users_with_permissions(church_id, [CARE_VIEW]))
     except (AuthServerUnavailable, RuntimeError, KeyError, ValueError, TypeError) as exc:
         logger.warning("care owners: auth-server could not be asked (%s)", type(exc).__name__)
         raise OwnersUnavailableError from exc
     with _lock:
-        _cached = (now, ids)
+        _cached[church_id] = (now, ids)
     return ids

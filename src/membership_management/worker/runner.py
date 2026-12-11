@@ -129,7 +129,7 @@ def _sweep_church(
     watchers = None
     if notification_settings.any_emails_enabled:
         try:
-            watchers = users_with_permissions(WATCHER_PERMISSIONS)
+            watchers = users_with_permissions(church.id, WATCHER_PERMISSIONS)
         except AuthServerUnavailable:
             report.reachable = False
 

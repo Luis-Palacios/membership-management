@@ -90,12 +90,14 @@ def _get_json(response: httpx.Response, what: str) -> Any:  # noqa: ANN401 (JSON
     return response.json()
 
 
-def users_with_permissions(permissions: Sequence[str]) -> list[str]:
-    """GET /internal/users/with-permission: users holding all of them ("resource:action"), banned left
-    out. Used only for the possible watchers, a superset the shared read check narrows."""
+def users_with_permissions(church_id: str, permissions: Sequence[str]) -> list[str]:
+    """GET /internal/users/with-permission?church=: users who hold all of them ("resource:action") in
+    that church, banned left out. Used only for the possible watchers, a superset the shared read check
+    narrows."""
     try:
         response = _http().get(
-            "/internal/users/with-permission", params=[("permission", p) for p in permissions]
+            "/internal/users/with-permission",
+            params=[("church", church_id), *(("permission", p) for p in permissions)],
         )
     except httpx.HTTPError as exc:
         logger.warning("auth-server with-permission failed: %s", type(exc).__name__)
@@ -103,8 +105,9 @@ def users_with_permissions(permissions: Sequence[str]) -> list[str]:
     return list(_get_json(response, "with-permission")["userIds"])
 
 
-def permissions_for(user_ids: Collection[str]) -> dict[str, Perms]:
-    """POST /internal/users/permissions in chunks of 500, merged: each user's perms in the JWT's shape.
+def permissions_for(church_id: str, user_ids: Collection[str]) -> dict[str, Perms]:
+    """POST /internal/users/permissions in chunks of 500, merged: each user's perms in that church, in
+    the JWT's shape.
     Unknown and banned users are absent (they can't read). Any failed chunk fails the whole lookup,
     so nothing is processed on partial data."""
     ids = sorted(set(user_ids))
@@ -112,7 +115,9 @@ def permissions_for(user_ids: Collection[str]) -> dict[str, Perms]:
     for start in range(0, len(ids), PERMISSIONS_CHUNK):
         chunk = ids[start : start + PERMISSIONS_CHUNK]
         try:
-            response = _http().post("/internal/users/permissions", content=_body({"userIds": chunk}))
+            response = _http().post(
+                "/internal/users/permissions", content=_body({"churchId": church_id, "userIds": chunk})
+            )
         except httpx.HTTPError as exc:
             logger.warning("auth-server permissions failed: %s", type(exc).__name__)
             raise AuthServerUnavailable(type(exc).__name__) from exc
