@@ -33,6 +33,7 @@ from membership_management.data.members.models import Member
 from membership_management.data.outbox.models import OutboxEvent
 from membership_management.data.small_groups.access_rules import Perms, holds
 from membership_management.data.small_groups.models import ConversationSide
+from membership_management.data.tenancy import current_church
 from membership_management.notifications.config import notification_settings
 from membership_management.notifications.deliveries import (
     NotificationRequest,
@@ -174,17 +175,20 @@ def readers_of_entry(session: Session, perms_by_user: Mapping[str, Perms], entry
 # Rule 26, as the report conversations' (`conversation_notifications._THROTTLE`) over the care tables:
 # one notification per thread per person until they open it, atomically.
 _THROTTLE = text("""
-    INSERT INTO care_log_conversation_notify_state AS s (user_id, conversation_id, last_notified_at)
-    SELECT u, :conversation_id, :occurred_at
+    INSERT INTO care_log_conversation_notify_state AS s
+        (church_id, user_id, conversation_id, last_notified_at)
+    SELECT CAST(:church_id AS varchar), u, :conversation_id, :occurred_at
     FROM unnest(CAST(:user_ids AS varchar[])) AS u
     WHERE coalesce((SELECT r.last_read_at FROM care_log_conversation_reads r
-                    WHERE r.user_id = u AND r.conversation_id = :conversation_id),
+                    WHERE r.church_id = :church_id AND r.user_id = u
+                      AND r.conversation_id = :conversation_id),
                    '-infinity') < :occurred_at
     ORDER BY u
     ON CONFLICT (user_id, conversation_id) DO UPDATE SET last_notified_at = excluded.last_notified_at
     WHERE s.last_notified_at
           <= coalesce((SELECT r.last_read_at FROM care_log_conversation_reads r
-                       WHERE r.user_id = s.user_id AND r.conversation_id = s.conversation_id),
+                       WHERE r.church_id = s.church_id AND r.user_id = s.user_id
+                         AND r.conversation_id = s.conversation_id),
                       '-infinity')
     RETURNING user_id
 """)
@@ -199,7 +203,12 @@ def pass_throttle(
         return frozenset()
     result = session.execute(
         _THROTTLE,
-        {"conversation_id": conversation_id, "occurred_at": occurred_at, "user_ids": sorted(user_ids)},
+        {
+            "church_id": current_church().id,
+            "conversation_id": conversation_id,
+            "occurred_at": occurred_at,
+            "user_ids": sorted(user_ids),
+        },
     )
     return frozenset(result.scalars())
 

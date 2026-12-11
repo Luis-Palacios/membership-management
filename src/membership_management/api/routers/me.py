@@ -4,7 +4,6 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
 from membership_management.api.access import OptionalSmallGroupScopeDep, ensure_watch_audience
 from membership_management.api.coded_errors import CodedHTTPError
-from membership_management.api.config import api_settings
 from membership_management.api.current_member import CurrentMemberDep
 from membership_management.api.dependencies import MembersSessionDep
 from membership_management.api.jwt_auth import (
@@ -16,7 +15,13 @@ from membership_management.api.jwt_auth import (
 )
 from membership_management.api.rate_limit import default_user_rate_limit, rate_limit
 from membership_management.api.routers.members import member_detail
-from membership_management.api.schemas.me import MeFeaturesSchema, MeLeadSchema, MeMemberSchema, MeSchema
+from membership_management.api.schemas.me import (
+    MeChurchSchema,
+    MeFeaturesSchema,
+    MeLeadSchema,
+    MeMemberSchema,
+    MeSchema,
+)
 from membership_management.api.schemas.members import MemberDetailSchema, MyMemberUpdateSchema
 from membership_management.api.schemas.notifications import (
     EmailSwitchesSchema,
@@ -31,6 +36,7 @@ from membership_management.api.schemas.notifications import (
     WatchedGroupSchema,
     WatchedGroupsSchema,
 )
+from membership_management.api.tenant import get_church_context
 from membership_management.data.care.conversation_notifications import (
     CATEGORY as CARE_LOG_CONVERSATION_CATEGORY,
 )
@@ -48,6 +54,7 @@ from membership_management.data.small_groups.report_submitted_notifications impo
     CATEGORY as SUBMITTED_CATEGORY,
 )
 from membership_management.data.small_groups.watch_services import watched_groups
+from membership_management.data.tenancy import current_church
 from membership_management.notifications.config import notification_settings
 from membership_management.notifications.entries import (
     list_entries,
@@ -60,26 +67,36 @@ from membership_management.notifications.preferences import is_enabled, set_enab
 router = APIRouter(
     prefix="/me",
     tags=["me"],
-    dependencies=[Depends(get_current_claims), Depends(default_user_rate_limit)],
+    dependencies=[Depends(get_current_claims), Depends(get_church_context), Depends(default_user_rate_limit)],
 )
 
 
 @router.get("", name="get_me", description="Signed-in user, their member (if linked) and groups led")
 def get_me(claims: CurrentClaimsDep, member: CurrentMemberDep, db: MembersSessionDep) -> MeSchema:
+    church = current_church()
     features = MeFeaturesSchema(
-        guest_groups=api_settings.guest_groups_enabled,
+        guest_groups=church.guest_groups_enabled,
         care_log_sharing=notification_settings.care_log_share_notifications_enabled,
     )
+    church_schema = MeChurchSchema(id=church.id, timezone=church.timezone)
     if member is None:
-        return MeSchema(user_id=claims.sub, role=claims.role, member=None, leads=[], features=features)
+        return MeSchema(
+            user_id=claims.sub,
+            roles=claims.roles,
+            member=None,
+            leads=[],
+            church=church_schema,
+            features=features,
+        )
     return MeSchema(
         user_id=claims.sub,
-        role=claims.role,
+        roles=claims.roles,
         member=MeMemberSchema(id=member.id, name=member.name),
         leads=[
             MeLeadSchema(small_group_id=lead.small_group_id, name=lead.small_group_name, role=lead.role)
             for lead in get_member_leads(db, member.id)
         ],
+        church=church_schema,
         features=features,
     )
 

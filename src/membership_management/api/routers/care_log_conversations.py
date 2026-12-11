@@ -20,6 +20,7 @@ from membership_management.api.schemas.report_conversations import (
     ConversationThreadSchema,
     ResolveBodySchema,
 )
+from membership_management.api.tenant import get_church_context
 from membership_management.data.care.conversation_services import (
     ConversationRaceError,
     InsideCareError,
@@ -50,7 +51,7 @@ from membership_management.worker.fast_path import run_fast_path
 # decide the rest. No new permission (rules 19, 20).
 router = APIRouter(
     tags=["care-log-conversations"],
-    dependencies=[Depends(get_current_claims), Depends(default_user_rate_limit)],
+    dependencies=[Depends(get_current_claims), Depends(get_church_context), Depends(default_user_rate_limit)],
 )
 
 _can_create = Depends(require_permission("careLog", "create"))

@@ -59,7 +59,7 @@ ALL_PERMS = {"smallGroups": ["view", "update", "all"]}
 
 
 def _claims(member: Member, perms: dict[str, list[str]]) -> AuthClaims:
-    return AuthClaims(sub=member.user_id or f"user-{member.id}", role="user", perms=perms)
+    return AuthClaims(sub=member.user_id or f"user-{member.id}", church="petra-managua", perms=perms)
 
 
 class TestGroupMemberOrderUnit(unittest.TestCase):
@@ -148,9 +148,7 @@ class TestGroupMemberOrderDb(CareDbTestCase):
                 ),
             ]
         )
-        self.mgroup = self.group(
-            "Member Group", [self.member_a, self.member_b], leader=self.leader
-        )
+        self.mgroup = self.group("Member Group", [self.member_a, self.member_b], leader=self.leader)
         self.other_guest_group = SmallGroup(name="Other Guest Group", audience=GroupAudience.GUESTS)
         self.db.add(self.other_guest_group)
         self.db.commit()
@@ -281,9 +279,7 @@ class TestGroupMemberOrderDb(CareDbTestCase):
 
         # Report form (get_report_roster) follows custom order
         viewer = DraftViewer(member_id=self.leader.id, led_group_ids=frozenset())
-        roster = get_report_roster(
-            self.db, self.ggroup, self.today, today=self.today, viewer=viewer
-        )
+        roster = get_report_roster(self.db, self.ggroup, self.today, today=self.today, viewer=viewer)
         self.assertEqual([p.key for p in roster.people], desired)
 
         # Create a submitted report with all 5 attendances
@@ -323,9 +319,7 @@ class TestGroupMemberOrderDb(CareDbTestCase):
         )
 
         # Remove member_a: their position is deleted, so in the past report they now go last (rule 8)
-        remove_small_group_member(
-            self.db, self.ggroup, member_id=self.member_a.id, today=self.today
-        )
+        remove_small_group_member(self.db, self.ggroup, member_id=self.member_a.id, today=self.today)
         detail_after = build_report_detail(self.db, report, sees_all_observations=True, leads_group=True)
         self.assertEqual(
             [
@@ -352,9 +346,7 @@ class TestGroupMemberOrderDb(CareDbTestCase):
         set_small_group_roster_order(self.db, self.ggroup, desired)
 
         # 1. Remove member -> deletes position; rejoining puts them at end (rule 4)
-        remove_small_group_member(
-            self.db, self.ggroup, member_id=self.member_a.id, today=self.today
-        )
+        remove_small_group_member(self.db, self.ggroup, member_id=self.member_a.id, today=self.today)
         self.assertNotIn(("member", self.member_a.id), get_roster_positions(self.db, self.ggroup.id))
         add_small_group_member(
             self.db,
@@ -426,9 +418,7 @@ class TestGroupMemberOrderDb(CareDbTestCase):
         # Deactivate a guest in an open group -> position deleted
         g3 = self.guest("Deactivating Guest")
         self.db.add(
-            SmallGroupMember.for_group(
-                self.other_guest_group, guest_id=g3.id, joined_at=date(2026, 1, 1)
-            )
+            SmallGroupMember.for_group(self.other_guest_group, guest_id=g3.id, joined_at=date(2026, 1, 1))
         )
         self.db.flush()
         set_small_group_roster_order(self.db, self.other_guest_group, [("guest", g3.id)])
@@ -460,9 +450,7 @@ class TestGroupMemberOrderDb(CareDbTestCase):
             today=self.today,
         )
         # Promote member_b to leader (demoting leader -> co_leader) keeps positions (rule 5)
-        set_small_group_leader(
-            self.db, self.mgroup, member_id=self.member_b.id, today=self.today
-        )
+        set_small_group_leader(self.db, self.mgroup, member_id=self.member_b.id, today=self.today)
         self.assertEqual(
             get_roster_positions(self.db, self.mgroup.id),
             {("member", self.member_b.id): 0, ("member", self.member_a.id): 1, ("member", self.leader.id): 2},
@@ -471,8 +459,6 @@ class TestGroupMemberOrderDb(CareDbTestCase):
         # Close group keeps positions (rule 6)
         close_small_group(self.db, self.mgroup, self.today)
         rows = self.db.scalars(
-            select(SmallGroupRosterPosition).where(
-                SmallGroupRosterPosition.small_group_id == self.mgroup.id
-            )
+            select(SmallGroupRosterPosition).where(SmallGroupRosterPosition.small_group_id == self.mgroup.id)
         ).all()
         self.assertEqual(len(rows), 3)

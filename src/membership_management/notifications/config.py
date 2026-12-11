@@ -1,6 +1,4 @@
-from datetime import time
 from typing import Literal, Self
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -45,13 +43,7 @@ class NotificationSettings(BaseSettings):
     # no worker change: push only exists while a kind switch is on, and that already runs the worker.
     push_notifications_enabled: bool = False
 
-    # The reminder's schedule, one per deployment for now (report-reminder-emails spec, rule 1).
-    # Same CHURCH_TIMEZONE as ApiSettings, read here too so the worker never imports the api package.
-    church_timezone: str = "America/Managua"
-    # ISO weekday, 1 (Monday) to 7 (Sunday), like Weekday; 6 = Saturday.
-    report_reminder_day: int = 6
-    # HH:MM, 24-hour, local time in church_timezone.
-    report_reminder_time: time = time(8, 0)
+    # (The reminder's day and time, and the timezone, are per church: columns of `churches`.)
 
     # Same AUTH_SERVER_URL as ApiSettings: auth-server's origin as this service reaches it, no
     # trailing slash. The /internal/* calls go there.
@@ -102,30 +94,6 @@ class NotificationSettings(BaseSettings):
         """Whether the worker runs (embedded or on its own): while any email switch is on, or the in-app
         list is, since its maintenance purges entries after 90 days (notifications spec, rule 16)."""
         return self.any_emails_enabled or self.in_app_notifications_enabled
-
-    @field_validator("church_timezone", mode="after")
-    @classmethod
-    def validate_church_timezone(cls, value: str) -> str:
-        try:
-            ZoneInfo(value)
-        except (ZoneInfoNotFoundError, ValueError) as exc:
-            raise ValueError(f"CHURCH_TIMEZONE {value!r} is not a valid IANA timezone") from exc
-        return value
-
-    @field_validator("report_reminder_day", mode="after")
-    @classmethod
-    def validate_reminder_day(cls, value: int) -> int:
-        if not 1 <= value <= 7:
-            raise ValueError("REPORT_REMINDER_DAY must be 1 (Monday) to 7 (Sunday)")
-        return value
-
-    @field_validator("report_reminder_time", mode="after")
-    @classmethod
-    def validate_reminder_time(cls, value: time) -> time:
-        # Local church time, so an offset would contradict CHURCH_TIMEZONE.
-        if value.tzinfo is not None:
-            raise ValueError("REPORT_REMINDER_TIME is local time (HH:MM), without a UTC offset")
-        return value
 
     @field_validator("auth_server_url", mode="after")
     @classmethod

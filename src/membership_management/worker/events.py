@@ -32,6 +32,7 @@ from membership_management.data.small_groups import conversation_notifications a
 from membership_management.data.small_groups import report_reminder_notifications as reminders
 from membership_management.data.small_groups import report_submitted_notifications as submitted
 from membership_management.data.small_groups.access_rules import Perms
+from membership_management.data.tenancy import ChurchContext, use_church
 from membership_management.notifications.auth_server import (
     AuthServerUnavailable,
     permissions_for,
@@ -70,25 +71,19 @@ _KNOWN = {
         schema_version=1,
         needs_watchers=True,
         candidates=conversations.candidate_user_ids,
-        process=lambda s, e, ctx: conversations.process_comment_added(
-            s, e, ctx.perms, ctx.possible_watchers
-        ),
+        process=lambda s, e, ctx: conversations.process_comment_added(s, e, ctx.perms, ctx.possible_watchers),
     ),
     submitted.REPORT_SUBMITTED: _Consumer(
         schema_version=1,
         needs_watchers=True,
         candidates=submitted.candidate_user_ids,
-        process=lambda s, e, ctx: submitted.process_report_submitted(
-            s, e, ctx.perms, ctx.possible_watchers
-        ),
+        process=lambda s, e, ctx: submitted.process_report_submitted(s, e, ctx.perms, ctx.possible_watchers),
     ),
     reminders.REMINDER_DUE: _Consumer(
         schema_version=1,
         needs_watchers=True,
         candidates=reminders.candidate_user_ids,
-        process=lambda s, e, ctx: reminders.process_report_reminder(
-            s, e, ctx.perms, ctx.possible_watchers
-        ),
+        process=lambda s, e, ctx: reminders.process_report_reminder(s, e, ctx.perms, ctx.possible_watchers),
     ),
     care_conversation_events.COMMENT_ADDED: _Consumer(
         schema_version=1,
@@ -141,22 +136,37 @@ def _record_transient_for(
 
 def process_due_events(
     sessions: sessionmaker[Session],
+    church: ChurchContext,
     possible_watchers: Collection[str] | None = None,
     *,
     event_id: int | None = None,
     stop: threading.Event | None = None,
 ) -> EventStats:
-    """One batch of due events. `event_id` is the fast path: that one event, only while still
-    `pending` and ignoring its head start, so it never takes a row the sweep holds. `stop` is
-    checked between events: once set, the rest of the batch is released (shutdown)."""
+    """One batch of one church's due events (multi-tenancy spec, rule 29: the worker runs church by
+    church, each event handled with its church set). `event_id` is the fast path: that one event, only
+    while still `pending` and ignoring its head start, so it never takes a row the sweep holds. `stop`
+    is checked between events: once set, the rest of the batch is released (shutdown)."""
+    with use_church(church):
+        return _process_due_events(sessions, church.id, possible_watchers, event_id=event_id, stop=stop)
+
+
+def _process_due_events(
+    sessions: sessionmaker[Session],
+    church_id: str,
+    possible_watchers: Collection[str] | None,
+    *,
+    event_id: int | None,
+    stop: threading.Event | None,
+) -> EventStats:
     with sessions() as session:
         if event_id is None:
-            result = claim(session, EVENTS, "processing")
+            result = claim(session, EVENTS, "processing", church_id=church_id)
         else:
             result = claim(
                 session,
                 EVENTS,
                 "processing",
+                church_id=church_id,
                 where=[EVENTS.c.id == event_id],
                 due_only=False,
                 statuses=("pending",),

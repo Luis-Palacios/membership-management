@@ -13,9 +13,11 @@ from datetime import timedelta
 
 from sqlalchemy.orm import Session, sessionmaker
 
+from membership_management.data.churches.services import list_churches
 from membership_management.data.claiming import BATCH_SIZE
 from membership_management.data.database import MembershipSessionLocal
 from membership_management.data.small_groups.conversation_notifications import WATCHER_PERMISSIONS
+from membership_management.data.tenancy import ChurchContext, use_church
 from membership_management.notifications.auth_server import (
     AuthServerSender,
     AuthServerUnavailable,
@@ -83,17 +85,42 @@ def run_once(
     sender = sender or AuthServerSender()
     report = RunReport()
 
+    # Church by church (multi-tenancy spec, rule 29): each one's settings, its own events and
+    # deliveries, nothing mixed. A failure in one church never stops the next.
     with sessions() as session:
-        report.expired = {q.name: expire_overdue(session, q) for q in QUEUES}
+        churches = [ChurchContext.of(c) for c in list_churches(session)]
+    for church in churches:
+        if stop.is_set():
+            break
+        with use_church(church):
+            try:
+                _sweep_church(sessions, sender, church, stop, report)
+            except Exception:
+                logger.exception("worker: the sweep of church %s failed", church.id)
+
+    _log(report)
+    return report
+
+
+def _sweep_church(
+    sessions: sessionmaker[Session],
+    sender: Sender,
+    church: ChurchContext,
+    stop: threading.Event,
+    report: RunReport,
+) -> None:
+    with sessions() as session:
+        for q in QUEUES:
+            report.expired[q.name] = report.expired.get(q.name, 0) + expire_overdue(session, q, church.id)
         session.commit()
 
     # The weekly report reminder (spec, rule 2): its event is written before the claim below, so a
     # sweep that triggers it can process it right away. A failure here never stops the rest of the sweep.
     try:
         with sessions() as session:
-            report.reminder_triggered = trigger_report_reminder(session)
+            report.reminder_triggered |= trigger_report_reminder(session, church)
     except Exception:
-        logger.exception("emails: the report reminder trigger failed")
+        logger.exception("emails: the report reminder trigger failed for church %s", church.id)
 
     # Dependencies first, then claim: the possible watchers are needed to process anything, and if
     # auth-server can't be reached, nothing is claimed from either table this sweep. With every email
@@ -110,14 +137,14 @@ def run_once(
         for _ in range(MAX_BATCHES):
             if stop.is_set():
                 break
-            batch = process_due_events(sessions, watchers, stop=stop)
+            batch = process_due_events(sessions, church, watchers, stop=stop)
             _add(report.events, batch)
             if batch.claimed < BATCH_SIZE or batch.transient:
                 break
         for _ in range(MAX_BATCHES):
             if stop.is_set():
                 break
-            sent = send_due_deliveries(sessions, sender, stop=stop)
+            sent = send_due_deliveries(sessions, sender, church, stop=stop)
             _add(report.deliveries, sent)
             if sent.claimed < BATCH_SIZE or sent.transient:
                 break
@@ -126,28 +153,33 @@ def run_once(
         removed = 0
         for _ in range(PURGE_BATCHES_PER_RUN):
             with sessions() as session:
-                n = purge(session, queue)
+                n = purge(session, queue, church.id)
                 session.commit()
             removed += n
             if n == 0 or stop.is_set():
                 break
-        report.purged[queue.name] = removed
+        report.purged[queue.name] = report.purged.get(queue.name, 0) + removed
 
     # The in-app list's 90-day retention (notifications spec, rule 16), batched the same way.
     removed = 0
     for _ in range(PURGE_BATCHES_PER_RUN):
         with sessions() as session:
-            n = purge_entries(session)
+            n = purge_entries(session, church.id)
             session.commit()
         removed += n
         if n == 0 or stop.is_set():
             break
-    report.purged[ENTRIES_NAME] = removed
+    report.purged[ENTRIES_NAME] = report.purged.get(ENTRIES_NAME, 0) + removed
 
     with sessions() as session:
-        report.health = {q.name: health(session, q) for q in QUEUES}
-    _log(report)
-    return report
+        for q in QUEUES:
+            h = health(session, q, church.id)
+            before = report.health.get(q.name)
+            if before is None:
+                report.health[q.name] = h
+            else:
+                ages = [a for a in (before.oldest_pending_seconds, h.oldest_pending_seconds) if a is not None]
+                report.health[q.name] = QueueHealth(max(ages) if ages else None, before.dead + h.dead)
 
 
 def _log(report: RunReport) -> None:

@@ -22,6 +22,7 @@ from membership_management.api.jwt_auth import AuthClaims, CurrentClaimsDep, has
 from membership_management.data.care.access_rules import CareLogViewer
 from membership_management.data.members.models import Member
 from membership_management.data.small_groups.access_rules import SmallGroupScope
+from membership_management.data.tenancy import current_church
 
 
 @dataclass(frozen=True)
@@ -73,7 +74,7 @@ def viewer_of_writer(db: Session, user_id: str, member_id: int, perms: dict[str,
     """A queued entry's writer as the care log would see them, for the submit (care spec rule 68): the
     permissions they had when they last saved it, the scopes they have today (the same helpers the
     request dependencies use)."""
-    claims = AuthClaims(sub=user_id, role="", perms=perms)
+    claims = AuthClaims(sub=user_id, church=current_church().id, perms=perms)
     member = db.get(Member, member_id)
     return care_context(
         claims,

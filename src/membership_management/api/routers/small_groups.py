@@ -39,6 +39,7 @@ from membership_management.api.schemas.small_groups import (
     SmallGroupSummarySchema,
     SmallGroupUpdateSchema,
 )
+from membership_management.api.tenant import get_church_context
 from membership_management.data.guests.services import (
     GuestInactiveError,
     GuestReactivation,
@@ -87,7 +88,7 @@ from membership_management.data.small_groups.watch_services import set_watching
 router = APIRouter(
     prefix="/small-groups",
     tags=["small-groups"],
-    dependencies=[Depends(get_current_claims), Depends(default_user_rate_limit)],
+    dependencies=[Depends(get_current_claims), Depends(get_church_context), Depends(default_user_rate_limit)],
 )
 
 

@@ -27,6 +27,7 @@ from membership_management.data.care.queries import about_person_in_group, care_
 from membership_management.data.guests.models import Guest
 from membership_management.data.members.models import Member
 from membership_management.data.notifications.models import UserNotification
+from membership_management.data.tenancy import current_church
 
 
 def _audience(viewer: CareLogViewer, small_group_id: int | None = None) -> list[ColumnElement[bool]]:
@@ -162,8 +163,13 @@ def mark_all_read_query(
         _unread(read, user_id).label("was_unread"),
     ).cte("target")
     upsert = insert(CareLogConversationRead).from_select(
-        ["user_id", "conversation_id", "last_read_at"],
-        select(literal(user_id, String), target_cte.c.conversation_id, target_cte.c.activity_at),
+        ["church_id", "user_id", "conversation_id", "last_read_at"],
+        select(
+            literal(current_church().id, String),
+            literal(user_id, String),
+            target_cte.c.conversation_id,
+            target_cte.c.activity_at,
+        ),
     )
     upsert = upsert.on_conflict_do_update(
         index_elements=[CareLogConversationRead.user_id, CareLogConversationRead.conversation_id],

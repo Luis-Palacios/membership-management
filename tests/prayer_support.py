@@ -63,7 +63,7 @@ class PrayerRoutesTestCase(CareDbTestCase):
         self.who = self.elder
         app.dependency_overrides[get_members_db] = lambda: self.db
         app.dependency_overrides[get_current_claims] = lambda: AuthClaims(
-            sub=self.who.user_id or "", role="user", perms=self.perms
+            sub=self.who.user_id or "", church="petra-managua", perms=self.perms
         )
         self.client = TestClient(app)
 

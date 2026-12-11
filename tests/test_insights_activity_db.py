@@ -476,7 +476,7 @@ class ActivityRouteTest(ActivityFixtures):
 
     def setUp(self) -> None:
         super().setUp()
-        self.claims = AuthClaims(sub="user-elder", role="elder", perms=ELDER_PERMS)
+        self.claims = AuthClaims(sub="user-elder", church="petra-managua", perms=ELDER_PERMS)
         app.dependency_overrides[get_members_db] = lambda: self.db
         app.dependency_overrides[get_current_claims] = lambda: self.claims
         patcher = patch("membership_management.api.routers.insights.church_today", return_value=TODAY)
@@ -489,7 +489,7 @@ class ActivityRouteTest(ActivityFixtures):
         super().tearDown()
 
     def as_leader(self, sub: str = "user-leader") -> None:
-        self.claims = AuthClaims(sub=sub, role="smallGroupLeader", perms=LEADER_PERMS)
+        self.claims = AuthClaims(sub=sub, church="petra-managua", perms=LEADER_PERMS)
 
     def test_an_elder_gets_every_group_and_leader_in_the_contract_shape(self) -> None:
         response = self.client.get("/insights/leader-activity?weeks=8")
@@ -548,7 +548,7 @@ class ActivityRouteTest(ActivityFixtures):
     def test_only_small_groups_all_may_read_leader_activity(self) -> None:
         self.as_leader()
         self.assertEqual(403, self.client.get("/insights/leader-activity").status_code)
-        self.claims = AuthClaims(sub="user-elder", role="member", perms={})
+        self.claims = AuthClaims(sub="user-elder", church="petra-managua", perms={})
         self.assertEqual(403, self.client.get("/insights/leader-activity").status_code)
 
     # --- my activity ------------------------------------------------------------------------------------
@@ -573,14 +573,14 @@ class ActivityRouteTest(ActivityFixtures):
     def test_a_deacon_leading_a_group_gets_theirs(self) -> None:
         deacon = self.member("Dan Deacon", "user-deacon")
         group = self.group("Deacons' group", [], leader=deacon)
-        self.claims = AuthClaims(sub="user-deacon", role="deacon", perms=LEADER_PERMS)
+        self.claims = AuthClaims(sub="user-deacon", church="petra-managua", perms=LEADER_PERMS)
         body = self.client.get("/insights/my-activity").json()
         self.assertEqual([group.id], [g["smallGroup"]["id"] for g in body["groups"]])
         self.assertEqual([deacon.id], [x["member"]["id"] for x in body["leaders"]])
 
     def test_full_roles_and_roles_without_small_group_access_are_403(self) -> None:
         self.assertEqual(403, self.client.get("/insights/my-activity").status_code)  # the elder
-        self.claims = AuthClaims(sub="user-leader", role="member", perms={})
+        self.claims = AuthClaims(sub="user-leader", church="petra-managua", perms={})
         self.assertEqual(403, self.client.get("/insights/my-activity").status_code)
 
     def test_a_leader_without_a_linked_member_is_409_member(self) -> None:

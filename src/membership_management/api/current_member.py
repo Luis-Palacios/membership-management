@@ -9,7 +9,9 @@ from membership_management.data.members.services import get_member_by_user_id
 
 
 def get_current_member(db: MembersSessionDep, claims: CurrentClaimsDep) -> Member | None:
-    """The member behind the verified JWT: the one whose `members.user_id` equals `sub`.
+    """The member behind the verified JWT: the one whose `members.user_id` equals `sub` **in the
+    current church** (multi-tenancy spec, rule 8; the tenant context scopes the query, and `user_id` is
+    unique per church, not globally).
 
     None is normal (a staff or admin user needn't be a member). The JWT carries no member id; this
     service owns the link, so it is resolved here on every call.

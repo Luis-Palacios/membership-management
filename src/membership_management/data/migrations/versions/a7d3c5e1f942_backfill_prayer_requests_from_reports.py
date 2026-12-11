@@ -76,6 +76,40 @@ INSERT_CREATED = sa.text(
 
 LINK_ITEM = sa.text("UPDATE small_group_report_items SET prayer_request_id = :request_id WHERE id = :item_id")
 
+# The same statements once `church_id` exists (it is added by a later revision, so `upgrade` never sees it;
+# the tests run `backfill` on the current schema): each row carries its report's church.
+ELIGIBLE_ITEMS_CHURCH = sa.text(
+    str(ELIGIBLE_ITEMS).replace("SELECT i.id AS item_id,", "SELECT r.church_id, i.id AS item_id,")
+)
+INSERT_REQUEST_CHURCH = sa.text(
+    """
+    INSERT INTO prayer_requests (
+        church_id, small_group_id, requested_on, text, visibility, status, unlinked_from_report,
+        source_report_id, author_user_id, author_member_id, last_activity_at, created_at, updated_at
+    )
+    VALUES (
+        :church_id, :small_group_id, :meeting_date, :text, 'group', 'praying', false,
+        :report_id, :user_id, :member_id, :submitted_at, :submitted_at, :submitted_at
+    )
+    RETURNING id
+    """
+)
+COPY_PEOPLE_CHURCH = sa.text(
+    """
+    INSERT INTO prayer_request_people (church_id, prayer_request_id, member_id, guest_id)
+    SELECT :church_id, :request_id, p.member_id, p.guest_id
+    FROM small_group_report_item_people p
+    WHERE p.item_id = :item_id
+    """
+)
+INSERT_CREATED_CHURCH = sa.text(
+    """
+    INSERT INTO prayer_request_updates
+        (church_id, prayer_request_id, kind, data, author_member_id, created_at)
+    VALUES (:church_id, :request_id, 'created', CAST(:data AS jsonb), :member_id, :submitted_at)
+    """
+)
+
 
 def _church_window() -> tuple[date, date]:
     """Today by the church's clock and the Sunday that opens the window (8 church weeks, Sunday to Saturday,
@@ -100,10 +134,17 @@ def backfill(connection: sa.Connection, since: date, today: date) -> int:
     """The work of `upgrade`, for the window `since` to `today` (church dates). Returns how many requests
     it created; the tests call it with their own window."""
     created = 0
-    for item in connection.execute(ELIGIBLE_ITEMS, {"since": since, "today": today}).mappings().all():
+    tenant = "church_id" in {c["name"] for c in sa.inspect(connection).get_columns("prayer_requests")}
+    eligible = ELIGIBLE_ITEMS_CHURCH if tenant else ELIGIBLE_ITEMS
+    insert_request = INSERT_REQUEST_CHURCH if tenant else INSERT_REQUEST
+    copy_people = COPY_PEOPLE_CHURCH if tenant else COPY_PEOPLE
+    insert_created = INSERT_CREATED_CHURCH if tenant else INSERT_CREATED
+    for item in connection.execute(eligible, {"since": since, "today": today}).mappings().all():
+        church = {"church_id": item["church_id"]} if tenant else {}
         request_id = connection.execute(
-            INSERT_REQUEST,
+            insert_request,
             {
+                **church,
                 "small_group_id": item["small_group_id"],
                 "meeting_date": item["meeting_date"],
                 "text": item["text"],
@@ -113,11 +154,12 @@ def backfill(connection: sa.Connection, since: date, today: date) -> int:
                 "submitted_at": item["submitted_at"],
             },
         ).scalar_one()
-        connection.execute(COPY_PEOPLE, {"request_id": request_id, "item_id": item["item_id"]})
+        connection.execute(copy_people, {**church, "request_id": request_id, "item_id": item["item_id"]})
         data = f'{{"reportId": {item["report_id"]}, "meetingDate": "{item["meeting_date"].isoformat()}"}}'
         connection.execute(
-            INSERT_CREATED,
+            insert_created,
             {
+                **church,
                 "request_id": request_id,
                 "data": data,
                 "member_id": item["member_id"],

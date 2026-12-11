@@ -25,7 +25,7 @@ Part 1:
 
 | Stage | Status | Commit |
 | --- | --- | --- |
-| 1. `churches` table, seed, model and service | [ ] | |
+| 1. `churches` table, seed, model and service | [x] | 3643df0 |
 | 2. `church_id` on every table, the tenant context, claims, `/me`, church settings from the row, the worker's context | [ ] | |
 | 3. Per-church unique constraints and composite keys | [ ] | |
 | 4. Church-aware worker, notifications and auth-server calls | [ ] | |

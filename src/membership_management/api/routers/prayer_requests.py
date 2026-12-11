@@ -9,9 +9,8 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from membership_management.api.access import draft_viewer, report_visible_to
-from membership_management.api.church_time import church_today
+from membership_management.api.church_time import church_timezone, church_today
 from membership_management.api.coded_errors import CodedHTTPError
-from membership_management.api.config import api_settings
 from membership_management.api.dependencies import MembersSessionDep
 from membership_management.api.jwt_auth import get_current_claims, require_permission
 from membership_management.api.prayer_access import PrayerContext, PrayerContextDep
@@ -32,6 +31,7 @@ from membership_management.api.schemas.prayer_requests import (
     PrayerTab,
     PrayerUpdateBodySchema,
 )
+from membership_management.api.tenant import get_church_context
 from membership_management.data.prayer.errors import (
     PrayerConflictError,
     PrayerForbiddenError,
@@ -76,7 +76,7 @@ from membership_management.data.small_groups.timeline_services import TimelineRa
 
 router = APIRouter(
     tags=["prayer-requests"],
-    dependencies=[Depends(get_current_claims), Depends(default_user_rate_limit)],
+    dependencies=[Depends(get_current_claims), Depends(get_church_context), Depends(default_user_rate_limit)],
 )
 
 _can_view = Depends(require_permission("prayerRequest", "view"))
@@ -141,7 +141,7 @@ def _filters(group_id: int | None, no_group: bool, mine: bool, q: str | None) ->
 
 
 def _cutoff(today: date) -> datetime:
-    return needs_update_cutoff(today, api_settings.church_timezone)
+    return needs_update_cutoff(today, church_timezone())
 
 
 def _one(db: MembersSessionDep, loaded: Loaded, today: date) -> PrayerRow:

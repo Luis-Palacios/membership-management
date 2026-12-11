@@ -155,10 +155,10 @@ class EntriesInRangeTest(_Base):
 class CareLogRouteTest(_Base):
     """Through the app, with the claims and the database overridden."""
 
-    ELDER = AuthClaims(sub="user-alice", role="elder", perms={"careLog": ["view", "create", "all"]})
+    ELDER = AuthClaims(sub="user-alice", church="petra-managua", perms={"careLog": ["view", "create", "all"]})
     LEADER = AuthClaims(
         sub="user-erin",
-        role="smallGroupLeader",
+        church="petra-managua",
         perms={"careLog": ["view", "create"], "smallGroups": ["view"], "members": ["view"]},
     )
 
@@ -232,5 +232,5 @@ class CareLogRouteTest(_Base):
         self.claims = self.LEADER
         response = self.get("from=2026-11-01&to=2026-11-30")
         self.assertEqual([shown.id], [e["id"] for e in response.json()])
-        self.claims = AuthClaims(sub="user-x", role="user", perms={})
+        self.claims = AuthClaims(sub="user-x", church="petra-managua", perms={})
         self.assertEqual(403, self.get("from=2026-11-01&to=2026-11-30").status_code)

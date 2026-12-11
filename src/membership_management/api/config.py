@@ -1,5 +1,4 @@
 from typing import Annotated, Literal, Self
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -101,17 +100,8 @@ class ApiSettings(BaseSettings):
     # take effect under `fastapi dev` too, not just run.py.
     thread_pool_size: int = 40
 
-    # IANA timezone of the church, used for every date-only business "today" (a member joining or
-    # leaving a small group, a group closing). The server clock is UTC, so without this "today"
-    # flips to tomorrow at 6 pm in Managua. One timezone per deployment for now; once
-    # multi-tenancy lands this moves onto the church/ministry. Validated at startup.
-    church_timezone: str = "America/Managua"
-
-    # Whether this church runs guest small groups (guest-small-groups spec, rule 1). Off: creating a
-    # guest group or a guest is 409 `guest groups are off`; existing guest data stays readable and is
-    # never touched. Shipped to staff-app in `GET /me` (`features.guestGroups`). Like church_timezone,
-    # one value per deployment for now; it moves onto the church once multi-tenancy lands.
-    guest_groups_enabled: bool = False
+    # (The church's timezone and whether it runs guest groups are no longer settings: they are columns
+    # of the `churches` table, one row per church. Multi-tenancy spec, rule 20.)
 
     # Run the email worker inside this API process (lifespan task, one thread via its own
     # CapacityLimiter). false = the worker runs as its own process/ECS service
@@ -135,15 +125,6 @@ class ApiSettings(BaseSettings):
     def split_origins(cls, value: str | list[str]) -> list[str]:
         if isinstance(value, str):
             return [origin.strip() for origin in value.split(",") if origin.strip()]
-        return value
-
-    @field_validator("church_timezone", mode="after")
-    @classmethod
-    def validate_church_timezone(cls, value: str) -> str:
-        try:
-            ZoneInfo(value)
-        except (ZoneInfoNotFoundError, ValueError) as exc:
-            raise ValueError(f"unknown timezone {value!r}; use an IANA name like America/Managua") from exc
         return value
 
     @field_validator("auth_server_url", "jwt_issuer", "jwt_audience", mode="after")

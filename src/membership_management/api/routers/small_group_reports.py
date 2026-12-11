@@ -90,6 +90,7 @@ from membership_management.api.schemas.small_group_reports import (
     WeekReportSchema,
     WeekSmallGroupSchema,
 )
+from membership_management.api.tenant import get_church_context
 from membership_management.data.care.case_services import unlink_report_sources
 from membership_management.data.care.report_drafts import (
     QueuedEntryFailure,
@@ -153,7 +154,7 @@ from membership_management.worker.fast_path import run_fast_path
 # No prefix: report routes live under both /small-groups/{id}/... and /small-group-reports.
 router = APIRouter(
     tags=["small-group-reports"],
-    dependencies=[Depends(get_current_claims), Depends(default_user_rate_limit)],
+    dependencies=[Depends(get_current_claims), Depends(get_church_context), Depends(default_user_rate_limit)],
 )
 
 

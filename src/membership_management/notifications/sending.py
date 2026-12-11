@@ -18,6 +18,7 @@ from membership_management.data.claiming import (
     release,
 )
 from membership_management.data.notifications.models import NotificationDelivery
+from membership_management.data.tenancy import ChurchContext, use_church
 from membership_management.notifications.deliveries import is_enabled
 from membership_management.notifications.sender import Sender, SendOutcome
 
@@ -49,17 +50,31 @@ class SendStats:
 def send_due_deliveries(
     sessions: sessionmaker[Session],
     sender: Sender,
+    church: ChurchContext,
     *,
     source_event_id: int | None = None,
     stop: threading.Event | None = None,
 ) -> SendStats:
-    """One batch: claim, then per delivery re-check the deadline and the recipient's preference, send,
+    """One batch of one church's deliveries (the worker runs church by church, multi-tenancy spec,
+    rule 29): claim, then per delivery re-check the deadline and the recipient's preference, send,
     record. A transient error stops the batch: the untried rows are released for the next run (the
     dependency is down; hammering it helps nobody). `source_event_id` is the fast path's filter;
     `stop` is checked between deliveries (shutdown: the rest is released)."""
+    with use_church(church):
+        return _send_due_deliveries(sessions, sender, church.id, source_event_id=source_event_id, stop=stop)
+
+
+def _send_due_deliveries(
+    sessions: sessionmaker[Session],
+    sender: Sender,
+    church_id: str,
+    *,
+    source_event_id: int | None,
+    stop: threading.Event | None,
+) -> SendStats:
     where = [DELIVERIES.c.source_event_id == source_event_id] if source_event_id is not None else []
     with sessions() as session:
-        result = claim(session, DELIVERIES, "sending", where=where)
+        result = claim(session, DELIVERIES, "sending", church_id=church_id, where=where)
         session.commit()
     stats = SendStats(
         claimed=len(result.claimed) + result.expired + result.dead, expired=result.expired, dead=result.dead

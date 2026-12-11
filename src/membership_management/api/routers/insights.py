@@ -11,8 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from membership_management.api.access import SmallGroupScopeDep, viewable_people
 from membership_management.api.care_access import CareContextDep
-from membership_management.api.church_time import church_today
-from membership_management.api.config import api_settings
+from membership_management.api.church_time import church_timezone, church_today
 from membership_management.api.dependencies import MembersSessionDep
 from membership_management.api.jwt_auth import get_current_claims, require_permission
 from membership_management.api.rate_limit import default_user_rate_limit
@@ -43,6 +42,7 @@ from membership_management.api.schemas.insights import (
     QuietReasonSchema,
     ReasonSchema,
 )
+from membership_management.api.tenant import get_church_context
 from membership_management.data.insights.activity_results import Activity
 from membership_management.data.insights.activity_rules import DEFAULT_WEEKS, PERIOD_WEEKS
 from membership_management.data.insights.activity_services import leader_activity
@@ -52,7 +52,7 @@ from membership_management.data.insights.services import GroupNotReachableError,
 router = APIRouter(
     prefix="/insights",
     tags=["insights"],
-    dependencies=[Depends(get_current_claims), Depends(default_user_rate_limit)],
+    dependencies=[Depends(get_current_claims), Depends(get_church_context), Depends(default_user_rate_limit)],
 )
 
 
@@ -129,7 +129,7 @@ def get_people_to_check_on(
             scope=scope,
             observation_groups=ctx.observation_groups,
             today=church_today(),
-            church_timezone=api_settings.church_timezone,
+            church_timezone=church_timezone(),
             group_id=group_id,
         )
     except GroupNotReachableError as exc:
@@ -230,7 +230,7 @@ def get_leader_activity(
             scope=scope,
             observation_groups=ctx.observation_groups,
             today=church_today(),
-            church_timezone=api_settings.church_timezone,
+            church_timezone=church_timezone(),
             weeks=period_weeks,
             group_id=group_id,
         )
@@ -268,7 +268,7 @@ def get_my_activity(
             scope=scope,
             observation_groups=ctx.observation_groups,
             today=church_today(),
-            church_timezone=api_settings.church_timezone,
+            church_timezone=church_timezone(),
             weeks=period_weeks,
             only_member_id=ctx.member.id,
         )

@@ -42,6 +42,7 @@ from membership_management.api.schemas.care_cases import (
     CareWhoSchema,
 )
 from membership_management.api.schemas.care_log import CareLogSourceInputSchema, CarePersonRefSchema
+from membership_management.api.tenant import get_church_context
 from membership_management.data.care.case_lists import (
     DEFAULT_PAGE_SIZE,
     MAX_PAGE_SIZE,
@@ -97,7 +98,7 @@ MAX_LINKED_REPORTS = 100
 router = APIRouter(
     prefix="/care-cases",
     tags=["care"],
-    dependencies=[Depends(get_current_claims), Depends(default_user_rate_limit)],
+    dependencies=[Depends(get_current_claims), Depends(get_church_context), Depends(default_user_rate_limit)],
 )
 
 _can_view = Depends(require_permission("care", "view"))

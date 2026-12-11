@@ -61,7 +61,9 @@ def present(value: _T | None) -> _T:
 
 
 def _claims(member: Member, perms: dict[str, list[str]] | None = None) -> AuthClaims:
-    return AuthClaims(sub=member.user_id or "", role="user", perms=WRITE if perms is None else perms)
+    return AuthClaims(
+        sub=member.user_id or "", church="petra-managua", perms=WRITE if perms is None else perms
+    )
 
 
 class _ConversationDbBase(CareDbTestCase):
@@ -170,7 +172,7 @@ class TestCareConversationThread(_ConversationDbBase):
         self.assertEqual(404, self.client.get(f"/care-log/{self.entry_done.id}/conversation").status_code)
 
         # Not linked to a member.
-        self.claims = AuthClaims(sub="user-nobody", role="user", perms=ELDER)
+        self.claims = AuthClaims(sub="user-nobody", church="petra-managua", perms=ELDER)
         r = self.client.post(f"/care-log/{self.entry_done.id}/conversation/comments", json={"body": "x"})
         self.assertEqual((409, "link_member"), (r.status_code, r.json()["code"]))
 

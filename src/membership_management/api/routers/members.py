@@ -10,9 +10,8 @@ from membership_management.api.access import (
     conversation_group_ids,
 )
 from membership_management.api.care_access import CareContextDep
-from membership_management.api.church_time import church_date, church_today
+from membership_management.api.church_time import church_date, church_timezone, church_today
 from membership_management.api.coded_errors import CodedHTTPError
-from membership_management.api.config import api_settings
 from membership_management.api.current_member import CurrentMemberDep
 from membership_management.api.dependencies import MembersSessionDep
 from membership_management.api.jwt_auth import (
@@ -41,6 +40,7 @@ from membership_management.api.schemas.members import (
 )
 from membership_management.api.schemas.person import PersonSchema
 from membership_management.api.schemas.person_timeline import PersonTimelineSchema
+from membership_management.api.tenant import get_church_context
 from membership_management.data.members.models import Member, MemberStatus
 from membership_management.data.members.services import (
     DuplicateMemberEmailError,
@@ -72,7 +72,7 @@ from membership_management.data.small_groups.timeline_services import get_person
 router = APIRouter(
     prefix="/members",
     tags=["members"],
-    dependencies=[Depends(get_current_claims), Depends(default_user_rate_limit)],
+    dependencies=[Depends(get_current_claims), Depends(get_church_context), Depends(default_user_rate_limit)],
 )
 
 
@@ -242,7 +242,7 @@ def get_member_timeline_route(
         today=today,
         care_date=church_date,
         prayer_viewer=prayer.viewer,
-        prayer_cutoff=needs_update_cutoff(today, api_settings.church_timezone),
+        prayer_cutoff=needs_update_cutoff(today, church_timezone()),
     )
     person = PersonSchema(type="member", id=member.id, name=member.name)
     return timeline_schema(db, claims, person, timeline, scope, guest_scope, care, prayer)

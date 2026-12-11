@@ -1,11 +1,13 @@
 import random
-from datetime import date, datetime
+from datetime import date, datetime, time
 
-from sqlalchemy import exists, select, text
+from sqlalchemy import Table, exists, select, text
 from sqlalchemy.orm import Session
 
 # Registers every model, so cross-domain relationship()s resolve and reset() sees every table.
 import membership_management.data.models  # noqa: F401
+from membership_management.data.churches.models import Church
+from membership_management.data.churches.services import get_church, upsert_church
 from membership_management.data.config import settings
 from membership_management.data.database import MemberManagementBase
 from membership_management.data.seed.care import seed_care_log
@@ -24,6 +26,7 @@ from membership_management.data.seed.report_items import seed_guest_tags_in_memb
 from membership_management.data.seed.small_group_report_conversations import seed_report_conversations
 from membership_management.data.seed.small_group_reports import seed_small_group_reports
 from membership_management.data.seed.small_groups import seed_small_groups
+from membership_management.data.tenancy import ChurchContext, use_church
 
 # Run in this order: each seeder may read rows added by the ones before it.
 SEEDERS: list[Seeder] = [
@@ -56,6 +59,7 @@ SEEDERS: list[Seeder] = [
 ]
 
 DEFAULT_RNG_SEED = 2026
+SEED_CHURCH_ID = "petra-managua"
 
 
 class SeedRefusedError(Exception):
@@ -73,6 +77,16 @@ def run(
     elif _has_data(session):
         raise SeedRefusedError("The members DB already has data; pass --reset to wipe it first.")
 
+    # The demo church is Petra Managua (multi-tenancy spec, rule 3), the row the migration seeds. A
+    # database without it (never migrated through that revision) gets one with guest groups on.
+    church = get_church(session, SEED_CHURCH_ID) or upsert_church(
+        session,
+        SEED_CHURCH_ID,
+        timezone="America/Managua",
+        guest_groups_enabled=True,
+        report_reminder_day=6,
+        report_reminder_time=time(8, 0),
+    )
     ctx = SeedContext(
         session=session,
         rng=random.Random(rng_seed),  # noqa: S311 -- reproducible test data, not crypto
@@ -80,20 +94,22 @@ def run(
         # "today 08:00" would land in the future.
         today=today or datetime.now(tz=MANAGUA_TZ).date(),
     )
-    for seeder in SEEDERS:
-        seeder(ctx)
-    session.commit()
+    with use_church(ChurchContext.of(church)):
+        for seeder in SEEDERS:
+            seeder(ctx)
+        session.commit()
+
+
+def _data_tables() -> list[Table]:
+    # Every table on the metadata but `churches` (settings, not data), so new tables are covered
+    # automatically. alembic_version isn't on it, so the migration state survives.
+    return [t for t in MemberManagementBase.metadata.sorted_tables if t.name != Church.__tablename__]
 
 
 def _truncate_all(session: Session) -> None:
-    # Every table on the metadata, so new tables are covered automatically. alembic_version isn't
-    # on it, so the migration state survives.
-    tables = ", ".join(f'"{table.name}"' for table in MemberManagementBase.metadata.sorted_tables)
+    tables = ", ".join(f'"{table.name}"' for table in _data_tables())
     session.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
 
 
 def _has_data(session: Session) -> bool:
-    return any(
-        session.scalar(select(exists().select_from(table)))
-        for table in MemberManagementBase.metadata.sorted_tables
-    )
+    return any(session.scalar(select(exists().select_from(table))) for table in _data_tables())

@@ -39,6 +39,7 @@ from membership_management.api.schemas.care_log import (
 )
 from membership_management.api.schemas.person import PersonSchema
 from membership_management.api.schemas.small_group_reports import TagSearchGroupSchema
+from membership_management.api.tenant import get_church_context
 from membership_management.data.care.case_services import (
     CareConflictError,
     CareForbiddenError,
@@ -101,7 +102,7 @@ from membership_management.worker.fast_path import run_fast_path
 router = APIRouter(
     prefix="/care-log",
     tags=["care-log"],
-    dependencies=[Depends(get_current_claims), Depends(default_user_rate_limit)],
+    dependencies=[Depends(get_current_claims), Depends(get_church_context), Depends(default_user_rate_limit)],
 )
 
 _can_create = Depends(require_permission("careLog", "create"))

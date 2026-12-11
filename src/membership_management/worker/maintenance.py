@@ -33,15 +33,19 @@ DELIVERY_QUEUE = Queue(
 QUEUES = (EVENT_QUEUE, DELIVERY_QUEUE)
 
 
-def expire_overdue(session: Session, queue: Queue) -> int:
-    """Rows past their deadline that nobody is working: waiting (`pending`, `failed`), or in progress with
-    a lease that ran out. A row under a live lease is left to its worker, which checks the deadline
-    itself. The claim expires rows too; this also catches rows that won't be due again before their
-    deadline (a long backoff), so the monitoring numbers stay true."""
+def expire_overdue(session: Session, queue: Queue, church_id: str) -> int:
+    """One church's rows past their deadline that nobody is working: waiting (`pending`, `failed`), or in
+    progress with a lease that ran out. A row under a live lease is left to its worker, which checks the
+    deadline itself. The claim expires rows too; this also catches rows that won't be due again before
+    their deadline (a long backoff), so the monitoring numbers stay true.
+
+    Every maintenance job runs for one church at a time (multi-tenancy spec, rule 29), and these are
+    Core statements on a `Table`, so they name the church themselves."""
     c = queue.table.c
     rows = session.execute(
         update(queue.table)
         .where(
+            c.church_id == church_id,
             # Exactly the due-index's predicate, so the planner uses it with one scan.
             c.status.in_(("pending", "failed", queue.in_progress)),
             c.expires_at <= func.now(),
@@ -53,12 +57,14 @@ def expire_overdue(session: Session, queue: Queue) -> int:
     return len(rows)
 
 
-def purge(session: Session, queue: Queue) -> int:
-    """Final rows older than the retention, in bounded batches (each committed by the caller)."""
+def purge(session: Session, queue: Queue, church_id: str) -> int:
+    """One church's final rows older than the retention, in bounded batches (each committed by the caller)."""
     c = queue.table.c
     old = (
         select(c.id)
-        .where(c.status.in_(queue.final), c.created_at < func.now() - queue.retention)
+        .where(
+            c.church_id == church_id, c.status.in_(queue.final), c.created_at < func.now() - queue.retention
+        )
         .limit(PURGE_BATCH)
         .scalar_subquery()
     )
@@ -70,19 +76,21 @@ ENTRIES_NAME = "notifications"
 ENTRIES_RETENTION = timedelta(days=90)
 
 
-def purge_entries(session: Session) -> int:
-    """In-app entries older than the retention, one bounded batch (committed by the caller). Oldest
-    first by id. There is no index on `created_at`, so a sweep with fewer than a batch of old rows
-    walks the whole table; fine at this size (90 days of entries), add the index if it grows."""
+def purge_entries(session: Session, church_id: str) -> int:
+    """One church's in-app entries older than the retention, one bounded batch (committed by the
+    caller). Oldest first by id. There is no index on `created_at`, so a sweep with fewer than a batch
+    of old rows walks the whole table; fine at this size (90 days of entries), add the index if it grows."""
     n = UserNotification
     old = (
         select(n.id)
-        .where(n.created_at < func.now() - ENTRIES_RETENTION)
+        .where(n.church_id == church_id, n.created_at < func.now() - ENTRIES_RETENTION)
         .order_by(n.id)
         .limit(PURGE_BATCH)
         .scalar_subquery()
     )
-    return len(session.execute(delete(n).where(n.id.in_(old)).returning(n.id)).all())
+    return len(
+        session.execute(delete(n).where(n.church_id == church_id, n.id.in_(old)).returning(n.id)).all()
+    )
 
 
 class QueueHealth(NamedTuple):
@@ -90,14 +98,15 @@ class QueueHealth(NamedTuple):
     dead: int
 
 
-def health(session: Session, queue: Queue) -> QueueHealth:
-    """The two numbers the alarms watch (Phase 9): how far behind the queue is, and how many rows died.
-    A full count is fine at this size (purged after 30/90 days); an index can come with the alarms."""
+def health(session: Session, queue: Queue, church_id: str) -> QueueHealth:
+    """The two numbers the alarms watch (Phase 9), for one church: how far behind the queue is, and how
+    many rows died. A full count is fine at this size (purged after 30/90 days); an index can come with
+    the alarms."""
     c = queue.table.c
     oldest, dead = session.execute(
         select(
             func.extract("epoch", func.now() - func.min(c.created_at).filter(c.status.not_in(queue.final))),
             func.count().filter(c.status == "dead"),
-        )
+        ).where(c.church_id == church_id)
     ).one()
     return QueueHealth(float(oldest) if oldest is not None else None, dead)

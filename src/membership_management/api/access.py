@@ -5,7 +5,6 @@ from typing import Annotated
 from fastapi import Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from membership_management.api.config import api_settings
 from membership_management.api.current_member import CurrentMemberDep
 from membership_management.api.dependencies import MembersSessionDep
 from membership_management.api.jwt_auth import AuthClaims, CurrentClaimsDep, has_permission
@@ -36,6 +35,7 @@ from membership_management.data.small_groups.services import (
     get_active_membership,
     get_led_small_group_ids,
 )
+from membership_management.data.tenancy import current_church
 
 
 def _small_group_scope(claims: AuthClaims, member: Member | None, db: Session) -> SmallGroupScope | None:
@@ -265,7 +265,7 @@ def ensure_watch_audience(claims: AuthClaims, scope: SmallGroupScope | None) -> 
 
 def ensure_guest_groups_enabled() -> None:
     """Rule 1: creating a guest group or a guest is 409 while the setting is off. Reading is never blocked."""
-    if not api_settings.guest_groups_enabled:
+    if not current_church().guest_groups_enabled:
         raise HTTPException(
             status_code=409, detail="Guests can't be created while guest groups are off for this church."
         )

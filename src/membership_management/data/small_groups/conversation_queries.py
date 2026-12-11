@@ -25,6 +25,7 @@ from membership_management.data.small_groups.queries import (
     submitted_report_condition,
 )
 from membership_management.data.small_groups.results import PersonKey
+from membership_management.data.tenancy import current_church
 
 
 def person_on_report_query(report_id: int, person: PersonKey) -> Select:
@@ -308,8 +309,13 @@ def mark_all_read_query(
         target = target.where(SmallGroupReport.small_group_id == small_group_id)
     target_cte = target.cte("target")
     upsert = insert(ReportConversationRead).from_select(
-        ["user_id", "conversation_id", "last_read_at"],
-        select(literal(user_id, String), target_cte.c.conversation_id, target_cte.c.activity_at),
+        ["church_id", "user_id", "conversation_id", "last_read_at"],
+        select(
+            literal(current_church().id, String),
+            literal(user_id, String),
+            target_cte.c.conversation_id,
+            target_cte.c.activity_at,
+        ),
     )
     upsert = upsert.on_conflict_do_update(
         index_elements=[ReportConversationRead.user_id, ReportConversationRead.conversation_id],

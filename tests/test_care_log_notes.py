@@ -42,7 +42,9 @@ WRITE = {"careLog": ["view", "create"]}
 
 
 def claims(member: Member, perms: dict[str, list[str]] | None = None) -> AuthClaims:
-    return AuthClaims(sub=member.user_id or "", role="user", perms=WRITE if perms is None else perms)
+    return AuthClaims(
+        sub=member.user_id or "", church="petra-managua", perms=WRITE if perms is None else perms
+    )
 
 
 class _Base(CareDbTestCase):
@@ -289,7 +291,7 @@ class NoteRouteTest(_Base):
 
     def test_unlinked_caller_is_409_link_and_without_permission_403(self) -> None:
         self.claims = AuthClaims(
-            sub="user-unlinked", role="elder", perms={"careLog": ["view", "create", "all"]}
+            sub="user-unlinked", church="petra-managua", perms={"careLog": ["view", "create", "all"]}
         )
         response = self.post(self.entry_done)
         self.assertEqual((409, "link"), (response.status_code, response.json()["code"]))

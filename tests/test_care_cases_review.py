@@ -50,7 +50,9 @@ class PersonOfTheCareIsNeverAnOwnerTest(CareRoutesTestCase):
 class OwnershipFollowsTheAccountLinkTest(CareRoutesTestCase):
     def sign_in_as(self, sub: str, perms: dict[str, list[str]]) -> None:
         """A JWT whose `sub` is fixed, whatever the members' links say."""
-        app.dependency_overrides[get_current_claims] = lambda: AuthClaims(sub=sub, role="user", perms=perms)
+        app.dependency_overrides[get_current_claims] = lambda: AuthClaims(
+            sub=sub, church="petra-managua", perms=perms
+        )
 
     def test_an_unlinked_owner_stays_listed_but_opens_nothing_and_relinking_restores_it(self) -> None:
         care_id = self.started(visibility="private")

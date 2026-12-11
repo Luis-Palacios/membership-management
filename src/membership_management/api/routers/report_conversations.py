@@ -50,6 +50,7 @@ from membership_management.api.schemas.report_conversations import (
     ResolveBodySchema,
     SectionAnchorSchema,
 )
+from membership_management.api.tenant import get_church_context
 from membership_management.data.care.access_rules import CareLogViewer
 from membership_management.data.members.models import Member
 from membership_management.data.small_groups.conversation_services import (
@@ -99,7 +100,7 @@ from membership_management.worker.fast_path import run_fast_path
 # (the inbox) decides what you see.
 router = APIRouter(
     tags=["report-conversations"],
-    dependencies=[Depends(get_current_claims), Depends(default_user_rate_limit)],
+    dependencies=[Depends(get_current_claims), Depends(get_church_context), Depends(default_user_rate_limit)],
 )
 
 # Every route but the sidebar badge (`/report-conversations/counts` answers 0 instead of 403).

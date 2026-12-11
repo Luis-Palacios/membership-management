@@ -18,9 +18,16 @@ class MeFeaturesSchema(CamelModel):
     care_log_sharing: bool
 
 
+class MeChurchSchema(CamelModel):
+    id: str
+    timezone: str
+
+
 class MeSchema(CamelModel):
     user_id: str
-    role: str
+    # The caller's roles in the current church, display only.
+    roles: list[str]
     member: MeMemberSchema | None
     leads: list[MeLeadSchema]
+    church: MeChurchSchema
     features: MeFeaturesSchema

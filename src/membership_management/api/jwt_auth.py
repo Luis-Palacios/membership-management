@@ -26,11 +26,15 @@ _jwks_client = jwt.PyJWKClient(_JWKS_URL, cache_keys=True, lifespan=300)
 
 class AuthClaims(BaseModel):
     sub: str
-    # Display only (`GET /me`). Nothing checks it: routes check `perms`.
-    role: str
-    # auth-server's computed permissions for `role` (`permissionsFor` in statements.ts), as
-    # resource -> actions. Missing (a token minted before auth-server shipped `perms`) means no
-    # permissions at all: fail closed. Routes check these, never `role`.
+    # The active church's id (auth-server's organization id), the tenant of the whole request
+    # (multi-tenancy spec, *Claims*). Absent for someone with no church yet, or a token minted before
+    # auth-server shipped it: every tenant route answers 403 `no_active_church` (`api/tenant.py`).
+    church: str | None = None
+    # The user's roles in that church. Display only (`GET /me`). Nothing checks them: routes check `perms`.
+    roles: list[str] = []
+    # auth-server's computed permissions for `roles` in that church (`permissionsFor` in statements.ts),
+    # as resource -> actions. Missing means no permissions at all: fail closed. Routes check these,
+    # never `roles`.
     perms: dict[str, list[str]] = {}
 
 

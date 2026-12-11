@@ -43,7 +43,9 @@ MEETING = date(2026, 11, 15)
 
 
 def claims(member: Member, perms: dict[str, list[str]] | None = None) -> AuthClaims:
-    return AuthClaims(sub=member.user_id or "", role="user", perms=LEADER_PERMS if perms is None else perms)
+    return AuthClaims(
+        sub=member.user_id or "", church="petra-managua", perms=LEADER_PERMS if perms is None else perms
+    )
 
 
 class _Base(CareDbTestCase):
@@ -187,7 +189,7 @@ class QueueRouteTest(_Base):
     def test_needs_create_and_a_linked_member(self) -> None:
         self.as_(self.lena, {**LEADER_PERMS, "careLog": ["view"]})
         self.assertEqual(403, self.queue().status_code)
-        self.claims = AuthClaims(sub="nobody", role="user", perms=LEADER_PERMS)
+        self.claims = AuthClaims(sub="nobody", church="petra-managua", perms=LEADER_PERMS)
         response = self.queue()
         self.assertEqual(409, response.status_code)
         self.assertEqual("link", response.json()["code"])

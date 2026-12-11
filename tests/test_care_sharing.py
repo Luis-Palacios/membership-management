@@ -49,7 +49,9 @@ ELDER_PERMS = {"careLog": ["view", "create", "all"]}
 
 
 def _claims(member: Member, perms: dict[str, list[str]] | None = None) -> AuthClaims:
-    return AuthClaims(sub=member.user_id or "", role="user", perms=WRITE if perms is None else perms)
+    return AuthClaims(
+        sub=member.user_id or "", church="petra-managua", perms=WRITE if perms is None else perms
+    )
 
 
 class TestCareSharingConfigAndSchema(unittest.TestCase):
@@ -182,7 +184,7 @@ class TestCareSharingRoutes(_ShareDbBase):
             self.assertEqual(404, self.client.post(f"/care-log/{self.entry_done.id}/share").status_code)
 
             # Unlinked -> 409 link_member
-            self.claims = AuthClaims(sub="user-unlinked", role="elder", perms=ELDER_PERMS)
+            self.claims = AuthClaims(sub="user-unlinked", church="petra-managua", perms=ELDER_PERMS)
             r = self.client.post(f"/care-log/{self.entry_done.id}/share")
             self.assertEqual((409, "link_member"), (r.status_code, r.json()["code"]))
 
@@ -420,9 +422,7 @@ class TestCareSharingRoutes(_ShareDbBase):
             shares = self.db.scalars(select(CareLogEntryShare)).all()
             self.assertEqual(1, len(shares))
             self.assertEqual(self.alice.id, shares[0].shared_by_member_id)
-            share_event = self.db.scalar(
-                select(OutboxEvent).where(OutboxEvent.event_type == CARE_LOG_SHARED)
-            )
+            share_event = self.db.scalar(select(OutboxEvent).where(OutboxEvent.event_type == CARE_LOG_SHARED))
             if share_event is None:
                 self.fail("expected share outbox event")
             mock_fp.assert_any_call(share_event.id)
@@ -517,8 +517,9 @@ class TestCareSharingRoutes(_ShareDbBase):
             e2.deleted_at = datetime.now(UTC)
             self.db.flush()
             ev2 = self.db.scalar(
-                select(OutboxEvent)
-                .where(OutboxEvent.event_type == CARE_LOG_SHARED, OutboxEvent.aggregate_id == e2.id)
+                select(OutboxEvent).where(
+                    OutboxEvent.event_type == CARE_LOG_SHARED, OutboxEvent.aggregate_id == e2.id
+                )
             )
             if ev2 is None:
                 self.fail("expected outbox event")

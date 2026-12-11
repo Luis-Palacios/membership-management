@@ -13,9 +13,8 @@ from membership_management.api.access import (
     sees_all_observations,
 )
 from membership_management.api.care_access import CareContextDep
-from membership_management.api.church_time import church_date, church_today
+from membership_management.api.church_time import church_date, church_timezone, church_today
 from membership_management.api.coded_errors import CodedHTTPError
-from membership_management.api.config import api_settings
 from membership_management.api.current_member import CurrentMemberDep
 from membership_management.api.dependencies import MembersSessionDep
 from membership_management.api.jwt_auth import (
@@ -48,6 +47,7 @@ from membership_management.api.schemas.guests import (
 )
 from membership_management.api.schemas.person import PersonSchema
 from membership_management.api.schemas.person_timeline import PersonTimelineSchema
+from membership_management.api.tenant import get_church_context
 from membership_management.data.guests.lookup_services import (
     GuestStatusFilter,
     get_guest,
@@ -75,7 +75,7 @@ from membership_management.data.small_groups.timeline_services import get_person
 router = APIRouter(
     prefix="/guests",
     tags=["guests"],
-    dependencies=[Depends(get_current_claims), Depends(default_user_rate_limit)],
+    dependencies=[Depends(get_current_claims), Depends(get_church_context), Depends(default_user_rate_limit)],
 )
 
 # Only the digits of a phone number count for "the last 4 digits".
@@ -301,7 +301,7 @@ def get_guest_timeline_route(
         today=today,
         care_date=church_date,
         prayer_viewer=prayer.viewer,
-        prayer_cutoff=needs_update_cutoff(today, api_settings.church_timezone),
+        prayer_cutoff=needs_update_cutoff(today, church_timezone()),
     )
     person = PersonSchema(type="guest", id=guest.id, name=guest.name)
     return timeline_schema(db, claims, person, timeline, member_scope, scope, care, prayer)

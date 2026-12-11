@@ -1,8 +1,17 @@
-from sqlalchemy import Engine, MetaData
-from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy import Engine, MetaData, String, event
+from sqlalchemy.orm import (
+    DeclarativeBase,
+    Mapped,
+    ORMExecuteState,
+    Session,
+    mapped_column,
+    sessionmaker,
+    with_loader_criteria,
+)
 
 from membership_management.data.config import settings
 from membership_management.data.pooled_engine import create_pooled_engine
+from membership_management.data.tenancy import church_id_for_insert, current_church_id_or_none
 
 engine: Engine = create_pooled_engine(
     settings,
@@ -31,7 +40,31 @@ NAMING_CONVENTION = {
 
 
 class MemberManagementBase(DeclarativeBase):
+    """Base of every tenant table (multi-tenancy spec, rule 23): each row belongs to one church.
+
+    `church_id` is NOT NULL with no database default. The Python-side default is the current church
+    (`data/tenancy.py`), so an insert made inside a church's context needs no `church_id`, whether it
+    goes through the ORM or a Core `insert()`, and one made outside any context fails loudly.
+    """
+
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
+
+    church_id: Mapped[str] = mapped_column(String, default=church_id_for_insert)
+
+
+@event.listens_for(Session, "do_orm_execute")
+def _filter_by_current_church(state: ORMExecuteState) -> None:
+    """Every ORM SELECT, UPDATE and DELETE on a tenant model only sees the current church's rows
+    (rule 26, the application's layer). Lazy loads go through here too. With no current church the
+    criteria compares with NULL, which `church_id NOT NULL` never matches: no rows, not all of them."""
+    if state.is_column_load or not (state.is_select or state.is_update or state.is_delete):
+        return
+    church_id = current_church_id_or_none()
+    state.statement = state.statement.options(
+        with_loader_criteria(
+            MemberManagementBase, lambda cls: cls.church_id == church_id, include_aliases=True
+        )
+    )
 
 
 class NonTenantBase(DeclarativeBase):

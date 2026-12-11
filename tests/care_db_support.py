@@ -34,6 +34,7 @@ from membership_management.data.care.models import (
     MeetingMode,
 )
 from membership_management.data.care.queries import care_log_visible_condition, care_visible_condition
+from membership_management.data.churches.models import Church
 from membership_management.data.guests.models import Guest
 from membership_management.data.members.models import Member
 from membership_management.data.small_groups.models import (
@@ -42,6 +43,7 @@ from membership_management.data.small_groups.models import (
     SmallGroupMember,
     SmallGroupRole,
 )
+from membership_management.data.tenancy import ChurchContext, reset_current_church, set_current_church
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -79,13 +81,31 @@ class CareDbTestCase(unittest.TestCase):
         self.connection = self.engine.connect()
         self.transaction = self.connection.begin()
         self.db = Session(bind=self.connection, join_transaction_mode="create_savepoint")
+        # The tests work as Petra Managua (the church the migrations seed), as a request would after
+        # the tenant dependency. `other_church()` makes a second one to prove nothing crosses.
+        self.church = ChurchContext.of(self.db.get_one(Church, "petra-managua"))
+        self._church_token = set_current_church(self.church)
 
     def tearDown(self) -> None:
+        reset_current_church(self._church_token)
         self.db.close()
         self.transaction.rollback()
         self.connection.close()
 
     # --- fixtures ---------------------------------------------------------------------------------------
+
+    def other_church(self, church_id: str = "petra-sur") -> ChurchContext:
+        """A second church (a row in `churches`), to check what one church can't see of another."""
+        row = Church(
+            id=church_id,
+            timezone="America/Managua",
+            guest_groups_enabled=False,
+            report_reminder_day=6,
+            report_reminder_time=time(8, 0),
+        )
+        self.db.add(row)
+        self.db.flush()
+        return ChurchContext.of(row)
 
     def member(self, name: str, user_id: str | None = None) -> Member:
         member = Member(name=name, user_id=user_id)

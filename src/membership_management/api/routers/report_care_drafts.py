@@ -24,6 +24,7 @@ from membership_management.api.schemas.care_log import (
     ReportCareDraftFieldsSchema,
     ReportCareDraftSchema,
 )
+from membership_management.api.tenant import get_church_context
 from membership_management.data.care.models import ReportCareDraft
 from membership_management.data.care.report_drafts import (
     DraftGoneError,
@@ -54,6 +55,7 @@ router = APIRouter(
     tags=["report-care-drafts"],
     dependencies=[
         Depends(get_current_claims),
+        Depends(get_church_context),
         Depends(default_user_rate_limit),
         Depends(require_permission("careLog", "create")),
     ],
@@ -318,7 +320,7 @@ def delete_care_draft(report_id: int, draft_id: int, db: MembersSessionDep, ctx:
 # Not under the drafts' prefix, and `careLog: view` rather than `create`.
 report_care_log_router = APIRouter(
     tags=["care-log"],
-    dependencies=[Depends(get_current_claims), Depends(default_user_rate_limit)],
+    dependencies=[Depends(get_current_claims), Depends(get_church_context), Depends(default_user_rate_limit)],
 )
 
 

@@ -25,6 +25,7 @@ from membership_management.data.small_groups.models import (
     SmallGroupReport,
     SmallGroupRole,
 )
+from membership_management.data.tenancy import current_church
 from membership_management.notifications.config import notification_settings
 from membership_management.notifications.deliveries import NotificationRequest, clip_name, create_deliveries
 from membership_management.notifications.entries import EntryRequest, EntryResult, create_entries
@@ -230,14 +231,16 @@ def process_report_reminder(
 # groups have now ALL got a submitted report dated in the week (the same test as `_leaders_to_remind_query`).
 _CLEAR_REMINDERS = text("""
     UPDATE user_notifications n SET read_at = now()
-    WHERE n.subject_key = :subject_key
+    WHERE n.church_id = :church_id
+      AND n.subject_key = :subject_key
       AND n.read_at IS NULL
       AND :group_id = ANY (n.small_group_ids)
       AND NOT EXISTS (
           SELECT 1 FROM unnest(n.small_group_ids) AS owed(group_id)
           WHERE NOT EXISTS (
               SELECT 1 FROM small_group_reports r
-              WHERE r.small_group_id = owed.group_id
+              WHERE r.church_id = :church_id
+                AND r.small_group_id = owed.group_id
                 AND r.status = 'submitted'
                 AND r.meeting_date BETWEEN :week_start AND :week_end
           )
@@ -252,7 +255,8 @@ _CLEAR_REMINDERS = text("""
 # next statement (a fresh snapshot) sees both reports.
 _LOCK_REMINDERS = text("""
     SELECT n.id FROM user_notifications n
-    WHERE n.subject_key = :subject_key
+    WHERE n.church_id = :church_id
+      AND n.subject_key = :subject_key
       AND n.read_at IS NULL
       AND :group_id = ANY (n.small_group_ids)
     ORDER BY n.id
@@ -267,12 +271,15 @@ def clear_reminder_entries(session: Session, small_group_id: int, week_start: da
     `_LOCK_REMINDERS`). Doesn't commit. Returns how many were marked."""
     session.flush()
     params = {
+        "church_id": current_church().id,
         "subject_key": reminder_subject_key(week_start),
         "group_id": small_group_id,
         "week_start": week_start,
         "week_end": week_start + timedelta(days=6),
     }
-    locked = session.execute(_LOCK_REMINDERS, {k: params[k] for k in ("subject_key", "group_id")}).all()
+    locked = session.execute(
+        _LOCK_REMINDERS, {k: params[k] for k in ("church_id", "subject_key", "group_id")}
+    ).all()
     if not locked:
         return 0
     return len(session.execute(_CLEAR_REMINDERS, params).all())

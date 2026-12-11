@@ -47,21 +47,29 @@ def claim(
     table: Table,
     in_progress: str,
     *,
+    church_id: str,
     where: Sequence[ColumnElement[bool]] = (),
     due_only: bool = True,
     statuses: Sequence[str] = ("pending", "failed"),
     limit: int = BATCH_SIZE,
 ) -> ClaimResult:
-    """One statement: pick up to `limit` due rows (`FOR UPDATE SKIP LOCKED`, so two workers never get
-    the same row and never wait on each other) and lease them: in-progress status, a new claim token,
-    `attempts + 1` (counted now, so a crash or hang still counts), `next_attempt_at = now() + lease`.
-    A row past `expires_at` becomes `expired`, one already at `MAX_ATTEMPTS` becomes `dead`.
+    """One statement: pick up to `limit` due rows of one church (`FOR UPDATE SKIP LOCKED`, so two
+    workers never get the same row and never wait on each other) and lease them: in-progress status, a
+    new claim token, `attempts + 1` (counted now, so a crash or hang still counts), `next_attempt_at =
+    now() + lease`. A row past `expires_at` becomes `expired`, one already at `MAX_ATTEMPTS` becomes `dead`.
+
+    The worker handles one church at a time (multi-tenancy spec, rule 29), so a claim names it: these
+    are Core statements on a `Table`, which the tenant context's ORM filter doesn't cover.
 
     An in-progress row is due again once its lease ran out (its worker died). `due_only=False` and
     `statuses=("pending",)` are the fast path's: its own fresh row, never one the sweep holds.
     """
     c = table.c
-    conditions = [c.status.in_([*statuses, in_progress] if due_only else statuses), *where]
+    conditions = [
+        c.church_id == church_id,
+        c.status.in_([*statuses, in_progress] if due_only else statuses),
+        *where,
+    ]
     if due_only:
         conditions.append(c.next_attempt_at <= func.now())
     due = (
