@@ -81,8 +81,8 @@ class Guest(MemberManagementBase):
     )
     status_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
-    # Points to the assimilation DB's Persona.Id_Persona, like members.legacy_id. This feature never
-    # sets it: importing is a separate scope.
+    # The old church app's Persona.Id_Persona, like members.legacy_id. No code here reads or sets it:
+    # importing is a separate scope.
     legacy_id: Mapped[int | None] = mapped_column(unique=True)
 
     invited_by: Mapped["Member | None"] = relationship(foreign_keys=[invited_by_member_id])

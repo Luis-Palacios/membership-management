@@ -18,7 +18,7 @@ tests (`uv run python -m unittest discover -s tests`; the DB tests need `CARE_TE
 
 | Stage | Status | Commit |
 | --- | --- | --- |
-| 1. Remove the `applications` and `people` routers and schemas, the CLI, `SessionDep`; health reports only Postgres | pending | |
+| 1. Remove the `applications` and `people` routers and schemas, the CLI, `SessionDep`; health reports only Postgres | ✅ | `e436a2b` |
 | 2. Remove `data/assimilation/`, `ASSIMILATION_*` settings, `pyodbc`, the ODBC driver in the `Dockerfile` | pending | |
 | 3. Tests and docs (rule 5) | pending | |
 

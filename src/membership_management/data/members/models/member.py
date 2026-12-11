@@ -56,7 +56,8 @@ class Member(MemberManagementBase):
     # ID of the linked user, managed by the separate better-auth service (auth-server).
     user_id: Mapped[str | None] = mapped_column(String(255), unique=True)
 
-    # Temporary while we migrate data from the SQL Server DB.
+    # The old church app's Persona.Id_Persona, kept for the Guests product's data migration. No code
+    # here reads it.
     legacy_id: Mapped[int | None] = mapped_column(unique=True)
 
 

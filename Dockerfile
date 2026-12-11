@@ -2,7 +2,7 @@
 
 # Same base image in both stages: the builder creates /app/.venv against this exact Python, and the
 # runtime stage copies it as-is (the venv's scripts point at /app/.venv/bin/python by absolute path).
-# Pinned exactly, including the Debian release, because the ODBC driver repo below is Debian 13 only.
+# Pinned exactly, including the Debian release.
 ARG PYTHON_IMAGE=python:3.14.7-slim-trixie
 
 # ---------- builder: resolve and install everything into /app/.venv ----------
@@ -35,33 +35,14 @@ COPY . .
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --all-packages --no-editable
 
-# ---------- runtime: Python + ODBC driver + the venv, nothing else ----------
+# ---------- runtime: Python + the venv, nothing else ----------
 FROM ${PYTHON_IMAGE} AS runtime
-
-# Microsoft ODBC Driver 18 (pulls in unixODBC's libodbc, which pyodbc links against), from
-# Microsoft's apt repo. All in one RUN so curl and the apt lists never reach a layer: removing them
-# in a later RUN would only hide them, not shrink the image. ACCEPT_EULA=Y accepts the driver's
-# license, which apt requires. Pinned like the base image; bump it on purpose.
-# libgssapi-krb5-2 is listed explicitly: the driver links against it but its package doesn't
-# declare it, so it would only arrive through curl and be auto-removed with it (ldd: "not found").
-ARG MSODBCSQL_VERSION=18.7.1.1-1
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates libgssapi-krb5-2 \
-    && curl -fsSL -o /tmp/packages-microsoft-prod.deb \
-        https://packages.microsoft.com/config/debian/13/packages-microsoft-prod.deb \
-    && dpkg -i /tmp/packages-microsoft-prod.deb \
-    && rm /tmp/packages-microsoft-prod.deb \
-    && apt-get update \
-    && ACCEPT_EULA=Y apt-get install -y --no-install-recommends msodbcsql18=${MSODBCSQL_VERSION} \
-    && apt-get purge -y --auto-remove curl \
-    && rm -rf /var/lib/apt/lists/*
 
 # Amazon RDS CA bundle. The prod MEMBERS_DATABASE_URL (the app as members_app, the migrate task as
 # members_owner) ends in ?sslmode=verify-full&sslrootcert=/etc/ssl/rds/global-bundle.pem, and the
 # system CA store doesn't include the RDS CA, so without this file every connection fails. libpq
 # (psycopg) reads it when it connects; URLs without sslrootcert (local dev, compose, the seed, which
-# never runs in prod) never touch it, nor does the Azure SQL connection (ODBC 18 checks Azure's
-# public CA against the system store). Same path in auth-server's image.
+# never runs in prod) never touch it. Same path in auth-server's image.
 # Owned by root (ADD ignores USER) and 0644: appuser can read it but not change it. A remote ADD
 # defaults to 0600, which appuser couldn't read. The directory is made first because ADD would
 # create it with the same --chmod (0644, no x), and appuser couldn't enter it.

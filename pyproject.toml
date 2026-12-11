@@ -1,7 +1,7 @@
 [project]
 name = "membership-management"
 version = "0.1.0"
-description = "Church membership management API: membership applications, members, small groups and small-group reports"
+description = "Church membership management API: members, small groups and small-group reports"
 readme = "README.md"
 authors = [
     { name = "Luis Palacios", email = "lrpalaciosdev@gmail.com" }
@@ -13,7 +13,6 @@ dependencies = [
     "psycopg[binary]>=3.3.6",
     "pydantic>=2.13.4",
     "pydantic-settings>=2.15.0",
-    "pyodbc>=5.3.0",
     "sqlalchemy>=2.0.52",
     "tzdata>=2026.1",
 ]
