@@ -20,7 +20,7 @@ tests (`uv run python -m unittest discover -s tests`; the DB tests need `CARE_TE
 | --- | --- | --- |
 | 1. Remove the `applications` and `people` routers and schemas, the CLI, `SessionDep`; health reports only Postgres | ✅ | `e436a2b` |
 | 2. Remove `data/assimilation/`, `ASSIMILATION_*` settings, `pyodbc`, the ODBC driver in the `Dockerfile` | ✅ | `d7102a2` |
-| 3. Tests and docs (rule 5) | ✅ | see the last commit on the branch |
+| 3. Tests and docs (rule 5) | ✅ | `ee467e7` |
 
 ## Contract
 
