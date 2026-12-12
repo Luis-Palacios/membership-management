@@ -8,13 +8,16 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = [
-    "alembic>=1.20.0",
-    "httpx>=0.28.1",
-    "psycopg[binary]>=3.3.6",
-    "pydantic>=2.13.4",
-    "pydantic-settings>=2.15.0",
-    "sqlalchemy>=2.0.52",
-    "tzdata>=2026.1",
+    "alembic>=1.20.1",
+    "httpx>=0.29.0",
+    "psycopg[binary]>=3.3.10",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    # Deferred: SQLAlchemy 2.1 changes how the session flushes SQL-expression values (a resolve
+    # trips ck_report_conversations_resolved_columns_match_status) and its row typing breaks ~24
+    # ty checks. Lift the cap in its own change.
+    "sqlalchemy>=2.0.52,<2.1",
+    "tzdata>=2026.6",
 ]
 
 [project.scripts]
@@ -26,9 +29,9 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
-    "pre-commit>=4.6.2",
-    "ruff>=0.16.4",
-    "ty>=0.0.73",
+    "pre-commit>=4.7.0",
+    "ruff>=0.17.7",
+    "ty>=1.4.0",
 ]
 
 [tool.uv.workspace]

@@ -3,16 +3,16 @@ name = "membership-management-api"
 version = "0.1.0"
 requires-python = ">=3.14"
 dependencies = [
-    "fastapi>=0.141.1",
+    "fastapi>=0.168.0",
     "limits>=5.8.0",
-    "pydantic[email]>=2.13.4",
-    "pyjwt[crypto]>=2.10.1",
-    "uvicorn>=0.52.4",
+    "pydantic[email]>=2.14.4",
+    "pyjwt[crypto]>=2.15.1",
+    "uvicorn>=0.56.0",
 ]
 
 [dependency-groups]
 dev = [
-    "fastapi[standard]>=0.141.1",
+    "fastapi[standard]>=0.168.0",
 ]
 
 [tool.fastapi]
