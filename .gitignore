@@ -12,3 +12,7 @@ wheels/
 # Environment variables
 .env
 *.pem
+
+# Editor swap files
+*.swp
+*.swo
