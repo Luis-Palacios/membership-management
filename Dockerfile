@@ -3,13 +3,13 @@
 # Same base image in both stages: the builder creates /app/.venv against this exact Python, and the
 # runtime stage copies it as-is (the venv's scripts point at /app/.venv/bin/python by absolute path).
 # Pinned exactly, including the Debian release.
-ARG PYTHON_IMAGE=python:3.14.7-slim-trixie
+ARG PYTHON_IMAGE=python:3.14.11-slim-trixie
 
 # ---------- builder: resolve and install everything into /app/.venv ----------
 FROM ${PYTHON_IMAGE} AS builder
 
 # Pinned uv (never :latest), copied from its official image. It exists only in this stage.
-COPY --from=ghcr.io/astral-sh/uv:0.12.23 /uv /bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.13.15 /uv /bin/uv
 
 # UV_COMPILE_BYTECODE: write .pyc files now instead of on every cold start of a task.
 # UV_LINK_MODE=copy: the cache mount is another filesystem, so uv can't hardlink from it.
