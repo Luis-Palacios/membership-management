@@ -209,7 +209,7 @@ async function getInstallationToken(privateKey, args) {
     let matched = null;
     if (targetOwner) {
       matched = installations.find(
-        (inst) => inst.account && inst.account.login && inst.account.login.toLowerCase() === targetOwner.toLowerCase()
+        (inst) => inst.account?.login?.toLowerCase() === targetOwner.toLowerCase()
       );
     }
     if (!matched) {
