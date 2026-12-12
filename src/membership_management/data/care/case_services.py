@@ -61,7 +61,7 @@ MAX_PRAYER = 280
 MAX_CLOSING_NOTE = 4000
 MAX_CARE_PEOPLE = 20
 MAX_OWNERS = 10
-# Rule 23: the dates the forms suggest (in days), so staff-app keeps no copy of the numbers.
+# Rule 23: the dates the forms suggest (in days), so web keeps no copy of the numbers.
 CHECK_IN_SUGGESTION_DAYS = {"urgent": 3, "open": 14, "monitoring": 30}
 
 CheckIn = Literal["overdue", "due", "later", "none"]

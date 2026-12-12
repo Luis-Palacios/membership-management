@@ -32,12 +32,12 @@ class NotificationPreferencesSchema(CamelModel):
     # The caller's switches (default on: no stored row = enabled).
     email: EmailSwitchesSchema
     # The server's kill switch per kind (CONVERSATION_EMAILS_ENABLED, REPORT_SUBMITTED_EMAILS_ENABLED,
-    # REPORT_REMINDER_EMAILS_ENABLED): staff-app hides a switch while its value is false, and the
+    # REPORT_REMINDER_EMAILS_ENABLED): web hides a switch while its value is false, and the
     # Watching switches while both of the first two are.
     available: EmailSwitchesSchema
     # The caller's push switches (rule 19: default on, no stored row = enabled).
     push: PushSwitchesSchema
-    # Per kind: the kind's switch above AND PUSH_NOTIFICATIONS_ENABLED. staff-app hides a push switch
+    # Per kind: the kind's switch above AND PUSH_NOTIFICATIONS_ENABLED. web hides a push switch
     # while its value is false. The *This device* row follows auth-server's `GET /api/push/config`
     # (notifications spec, rule 22), not this.
     available_push: PushSwitchesSchema
@@ -75,7 +75,7 @@ class PushSwitchesUpdateSchema(EmailSwitchesUpdateSchema):
 
 
 class NotificationPreferencesUpdateSchema(CamelModel):
-    """Any subset of either channel, so a staff-app that only knows `email` keeps working. A channel left
+    """Any subset of either channel, so a web client that only knows `email` keeps working. A channel left
     out (or null) keeps its values."""
 
     model_config = ConfigDict(extra="forbid")
@@ -106,7 +106,7 @@ class WatchSchema(CamelModel):
 
 class NotificationSchema(CamelModel):
     """One entry of the in-app list (notifications spec, rule 1). `template` + `data` are the email's;
-    staff-app renders its own text from them and skips a template it doesn't know."""
+    web renders its own text from them and skips a template it doesn't know."""
 
     id: int
     category: str

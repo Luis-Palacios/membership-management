@@ -184,9 +184,9 @@ def get_my_notification_preferences(
 def put_my_notification_preferences(
     body: NotificationPreferencesUpdateSchema, claims: CurrentClaimsDep, db: MembersSessionDep
 ) -> NotificationPreferencesSchema:
-    # Any signed-in user, for every kind: it only concerns their own inbox (staff-app shows Submitted
+    # Any signed-in user, for every kind: it only concerns their own inbox (web shows Submitted
     # reports only to the watch audience, Weekly report reminders only to leaders). Works while a kill
-    # switch is off too (staff-app hides the switch then), so a choice made earlier is kept.
+    # switch is off too (web hides the switch then), so a choice made earlier is kept.
     # One transaction for every key sent: every switch changes, or none does.
     for channel, switches in (("email", body.email), ("push", body.push)):
         if switches is None:

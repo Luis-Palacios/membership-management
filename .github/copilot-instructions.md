@@ -32,7 +32,7 @@ is `staging` or `production` in the real environment; see `env_file.py`).
 
 ## Architecture
 
-- This is a single membership-management microservice (members, small groups and small-group
+- This is a single members-api microservice (members, small groups and small-group
   reports, care, prayer requests, guests): a FastAPI workspace member at
   `src/membership_management/api`. The API has its own
   `pyproject.toml`; keep FastAPI-specific dependencies and configuration there.

@@ -8,7 +8,7 @@ from membership_management.env_file import ENV_FILE
 
 class ApiSettings(BaseSettings):
     # Browser origins allowed to call this API cross-origin. Empty (the default) means the CORS
-    # middleware isn't mounted: no browser calls this API today -- staff-app calls it server-side
+    # middleware isn't mounted: no browser calls this API today -- web calls it server-side
     # with a JWT, and /docs is same-origin. Set it only for a browser client on another origin.
     cors_allowed_origins: Annotated[list[str], NoDecode] = []
 

@@ -3,7 +3,7 @@ can use them without importing each other)."""
 
 
 class CareLogInvalidError(Exception):
-    """A field is wrong: `code` is the name staff-app tells apart, `message` the 422 `detail`."""
+    """A field is wrong: `code` is the name web tells apart, `message` the 422 `detail`."""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)

@@ -1,6 +1,6 @@
 // PreToolUse (Bash): block creating a branch whose name isn't feature/, fix/ or chore/ + lowercase kebab-case.
 // Catches git switch -c/-C, checkout -b/-B, worktree add -b/-B and `git branch <name>` (with or without -C <repo>).
-// Same file in every repo (workspace, staff-app, auth-server, membership-management, management-infra).
+// Same file in every repo (workspace, web, auth-server, members-api, infra, design-canvas).
 import { readFileSync } from 'node:fs';
 
 const command = JSON.parse(readFileSync(0, 'utf8')).tool_input?.command ?? '';

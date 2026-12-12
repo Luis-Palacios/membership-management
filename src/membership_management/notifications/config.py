@@ -22,7 +22,7 @@ class NotificationSettings(BaseSettings):
     conversation_emails_enabled: bool = False
     report_submitted_emails_enabled: bool = False
     # Weekly reminder to leaders whose group hasn't submitted this week's report. Off: the worker
-    # never triggers it, and staff-app hides the switch.
+    # never triggers it, and web hides the switch.
     report_reminder_emails_enabled: bool = False
     # Care sharing with the elders (care-sharing spec, Part 1, rule 29). Gates sharing as a whole:
     # off hides the share action/checkboxes, answers 404 `sharing_disabled` on share routes, and hides
@@ -33,12 +33,12 @@ class NotificationSettings(BaseSettings):
     # their emails. Needs INTERNAL_API_TOKEN.
     care_log_conversation_notifications_enabled: bool = False
     # The in-app list (notifications spec, rule 3). A kind writes entries only when its own switch above
-    # AND this one are on. Off: no entries, and staff-app hides the bell. It needs no INTERNAL_API_TOKEN
+    # AND this one are on. Off: no entries, and web hides the bell. It needs no INTERNAL_API_TOKEN
     # Entries ride on the kinds' events; on its own it keeps the worker running only for the 90-day purge
     # (`worker_enabled`), with no calls to auth-server.
     in_app_notifications_enabled: bool = False
     # Web Push (notifications spec, rule 3, Part 2). A kind sends push only when its own switch above AND
-    # this one are on. Off: no push deliveries, and staff-app hides the push switches and the *This
+    # this one are on. Off: no push deliveries, and web hides the push switches and the *This
     # device* row. Like the kind switches it calls auth-server, so it needs INTERNAL_API_TOKEN. It needs
     # no worker change: push only exists while a kind switch is on, and that already runs the worker.
     push_notifications_enabled: bool = False

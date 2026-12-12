@@ -95,7 +95,7 @@ def linked_member(ctx: PrayerContext, detail: str = _LINK_DETAIL) -> None:
 
 
 def http_error(exc: Exception) -> HTTPException:
-    """Map a prayer domain error to its HTTP error (staff-app matches on status and a phrase in `detail`,
+    """Map a prayer domain error to its HTTP error (web matches on status and a phrase in `detail`,
     and on `code` where there is one)."""
     if isinstance(exc, ReportItemsLimitError):
         return HTTPException(status_code=422, detail=f"Too many items or tags in {exc.section}.")

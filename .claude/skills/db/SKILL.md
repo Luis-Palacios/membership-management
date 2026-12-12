@@ -11,7 +11,7 @@ argument-hint: "[what to look up or change]"
 - Reseed: `uv run python -m membership_management.data.seed --reset` (truncates every members-DB table).
 - Don't create scratch databases (`*-scratch`) or extra servers unless the user agrees.
 
-**Production** (RDS, through the SSM tunnel in `management-infra`): never run it yourself. Write the SQL
+**Production** (RDS, through the SSM tunnel in `infra`): never run it yourself. Write the SQL
 for the user, wrapped in `BEGIN; … SELECT <the rows it changes>; -- COMMIT; or ROLLBACK;`, with a
 SELECT first that shows what will change. Inserts from names the user pastes (e.g. members): one
 `INSERT … VALUES` per batch; say which rows you were unsure about (e.g. the sex inferred from a name).

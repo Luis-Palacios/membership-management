@@ -132,7 +132,7 @@ class TimelinePrayerEntrySchema(CamelModel):
     prayer_request: PrayerRequestRowSchema
 
 
-# staff-app skips a `kind` it doesn't know, so a new source can ship before the UI draws it (rule 15).
+# web skips a `kind` it doesn't know, so a new source can ship before the UI draws it (rule 15).
 TimelineEntrySchema = Annotated[
     TimelineReportEntrySchema
     | TimelineStatusEntrySchema

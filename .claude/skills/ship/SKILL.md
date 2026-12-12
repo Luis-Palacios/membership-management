@@ -18,7 +18,7 @@ disable-model-invocation: true
      tables whose model isn't imported via `data/models.py`), and `downgrade -1` + `upgrade head` round-trips.
    - Changed a table the seed covers: the seed still runs (`uv run python -m membership_management.data.seed --reset`
      on the local DB).
-   - Changed an endpoint the staff app calls: say so; staff-app's API types need regenerating.
+   - Changed an endpoint the staff app calls: say so; web's API types need regenerating.
 3. Handoff: if this work follows a handoff, tick the stage in its progress log in the same commit (the hash
    goes in a follow-up line once known, or in the next stage's commit), and add anything later stages need
    to "Decisions and deviations".

@@ -72,7 +72,7 @@ CurrentClaimsDep = Annotated[AuthClaims, Depends(get_current_claims)]
 def require_permission(resource: str, *actions: str) -> Callable[[AuthClaims], AuthClaims]:
     """Dependency factory: returns the claims if `perms[resource]` has every one of `actions`, else 403.
 
-    All-of, like staff-app's `can(...)`: `require_permission("members", "view", "all")` needs both.
+    All-of, like web's `can(...)`: `require_permission("members", "view", "all")` needs both.
     """
 
     def dependency(claims: CurrentClaimsDep) -> AuthClaims:
