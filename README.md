@@ -72,6 +72,8 @@ Request/DB timeouts (connect, query, pool, request, keep-alive, graceful-shutdow
   Set `CARE_TEST_DATABASE_URL` to a scratch Postgres database (the database name must contain `scratch` or `test`) migrated to head as the owner (`MEMBERS_MIGRATION_DATABASE_URL=<owner url> uv run alembic upgrade head`) and accessed via the non-bypass `members_app` role (see `docs/MULTI-TENANCY-API-HANDOFF.md`, *Local setup*), then run `uv run python -m unittest discover -s tests`.
 - **GitHub Actions CI (`.github/workflows/ci.yml`):**
   Runs on pushes to `main` and pull requests against Postgres 18 with RLS enforced (`ruff format --check`, `ruff check`, `ty check`, `alembic upgrade head`, `alembic check`, and the full `unittest` suite failing on any skipped test).
+- **Git hooks (`.pre-commit-config.yaml`):**
+  Install locally with `uv run pre-commit install` (runs `ruff` and `ruff-format` on commit) and `uv run pre-commit install --hook-type pre-push` (runs `ty check` and the fast unit tests on push).
 
 ## Seeding the members database
 
