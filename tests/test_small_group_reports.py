@@ -264,8 +264,7 @@ class SmallGroupReportsRouteTests(CareDbTestCase):
             ).status_code,
         )
 
-        # Now test church-wide no-meeting week on an empty earlier week: marks g1 & g2, skips g3 (no day).
-        # Wait: let's mark week_day's week first so g1 is skipped as reported, g2 is marked, g3 noMeetingDay.
+        # Mark week_day's week: g1 is skipped as reported, g2 is marked, and g3 is skipped (noMeetingDay).
         self._as(self.elder, ELDER_OBS)
         marked = self.client.post(
             "/no-meeting-weeks",

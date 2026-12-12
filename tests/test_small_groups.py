@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import timedelta
 from typing import TYPE_CHECKING
 
 from care_db_support import CareDbTestCase
@@ -148,9 +148,7 @@ class SmallGroupsRouteTests(CareDbTestCase):
         )
 
     def test_close_group_discards_drafts_and_blocks_edits_while_keeping_leader_read_scope(self) -> None:
-        meeting_date = min(church_today() - timedelta(days=1), date(2026, 12, 10))
-        if meeting_date < date(2026, 1, 1):
-            meeting_date = church_today()
+        meeting_date = church_today() - timedelta(days=1)
         draft = SmallGroupReport(
             small_group_id=self.g1.id,
             meeting_date=meeting_date,

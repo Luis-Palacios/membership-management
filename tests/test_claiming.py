@@ -94,8 +94,8 @@ class ClaimingTests(CareDbTestCase):
         ev1 = self._event()
         ev2 = self._event()
         ev3 = self._event()
-        claimed = claim(self.db, EVENTS, "processing", church_id=self.church.id).claimed
-        c1, c2, c3 = claimed[0], claimed[1], claimed[2]
+        claimed = {c.id: c for c in claim(self.db, EVENTS, "processing", church_id=self.church.id).claimed}
+        c1, c2, c3 = claimed[ev1.id], claimed[ev2.id], claimed[ev3.id]
 
         # First fenced update succeeds and clears claim_token; second call with same lease fails.
         self.assertTrue(fenced_update(self.db, EVENTS, c1, status="processed"))
