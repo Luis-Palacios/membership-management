@@ -61,6 +61,18 @@ uv run ruff check # check linting
 
 Request/DB timeouts (connect, query, pool, request, keep-alive, graceful-shutdown, port) are all configurable via `.env` — see `.env.example` for the full list and defaults.
 
+## Testing & CI
+
+- **Unit tests (no Postgres required):**
+  ```powershell
+  uv run python -m unittest discover -s tests
+  ```
+  Runs the pure unit tests in under a second; database integration tests automatically skip when `CARE_TEST_DATABASE_URL` is unset.
+- **Full unit + DB/RLS integration suite:**
+  Set `CARE_TEST_DATABASE_URL` to a scratch Postgres database (the database name must contain `scratch` or `test`) migrated to head as the owner (`MEMBERS_MIGRATION_DATABASE_URL=<owner url> uv run alembic upgrade head`) and accessed via the non-bypass `members_app` role (see `docs/MULTI-TENANCY-API-HANDOFF.md`, *Local setup*), then run `uv run python -m unittest discover -s tests`.
+- **GitHub Actions CI (`.github/workflows/ci.yml`):**
+  Runs on pushes to `main` and pull requests against Postgres 18 with RLS enforced (`ruff format --check`, `ruff check`, `ty check`, `alembic upgrade head`, `alembic check`, and the full `unittest` suite failing on any skipped test).
+
 ## Seeding the members database
 
 `src/membership_management/data/seed/` fills the members PostgreSQL database with realistic development/demo data set in Managua, Nicaragua: 55 members (Nicaraguan names, `+505` phones, landmark-style Managua addresses, `@example.com` emails), 5 small groups (`GP - #1` … `GP - #5`) with 8–10 active members each including one leader and one co-leader, some membership history (promotions, transfers, members who left), and the last 8 weeks of small-group reports with attendance.
