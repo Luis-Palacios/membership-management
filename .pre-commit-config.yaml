@@ -3,6 +3,24 @@ repos:
     # Use the latest stable Ruff version
     rev: v0.16.4
     hooks:
-      # Hook 1: Blocks commit if linting errors or bugs are found
+      # Block commit if linting errors or formatting issues are found
       - id: ruff
-      
+      - id: ruff-format
+  - repo: local
+    hooks:
+      - id: ty-check
+        name: ty check
+        entry: uv run ty check
+        language: system
+        pass_filenames: false
+        stages: [pre-push]
+      - id: unit-tests
+        name: unit tests (no DB)
+        entry: >-
+          uv run python -c "import os, sys, unittest;
+          os.environ.pop('CARE_TEST_DATABASE_URL', None);
+          r = unittest.TextTestRunner().run(unittest.defaultTestLoader.discover('tests'));
+          sys.exit(0 if r.wasSuccessful() else 1)"
+        language: system
+        pass_filenames: false
+        stages: [pre-push]

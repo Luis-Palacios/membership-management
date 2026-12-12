@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      ENVIRONMENT: local
+      AUTH_SERVER_URL: http://localhost:5000
+      JWT_ISSUER: http://localhost:5000
+      JWT_AUDIENCE: http://localhost:5000
+      MEMBERS_DATABASE_URL: postgresql+psycopg://members_app:members_app_ci@127.0.0.1:5432/members_test
+      MEMBERS_MIGRATION_DATABASE_URL: postgresql+psycopg://postgres:postgres@127.0.0.1:5432/members_test
+      CARE_TEST_DATABASE_URL: postgresql+psycopg://members_app:members_app_ci@127.0.0.1:5432/members_test
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: uv sync --locked --all-packages
+
+      - name: Lint and format check (ruff)
+        run: |
+          uv run ruff format --check .
+          uv run ruff check .
+
+      - name: Type-check (ty)
+        run: uv run ty check
+
+      - name: Create scratch test database and non-bypass app role
+        run: |
+          uv run python - <<'PY'
+          import psycopg
+
+          with psycopg.connect("postgresql://postgres:postgres@127.0.0.1:5432/postgres", autocommit=True) as conn:
+              conn.execute("CREATE ROLE members_app LOGIN PASSWORD 'members_app_ci'")
+              conn.execute("CREATE DATABASE members_test OWNER postgres")
+              conn.execute("GRANT CONNECT ON DATABASE members_test TO members_app")
+
+          with psycopg.connect("postgresql://postgres:postgres@127.0.0.1:5432/members_test", autocommit=True) as conn:
+              conn.execute("GRANT USAGE ON SCHEMA public TO members_app")
+              conn.execute(
+                  "ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public "
+                  "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO members_app"
+              )
+              conn.execute(
+                  "ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public "
+                  "GRANT USAGE, SELECT ON SEQUENCES TO members_app"
+              )
+          PY
+
+      - name: Run migrations and check schema drift
+        run: |
+          uv run alembic upgrade head
+          uv run alembic check
+
+      - name: Run unit and integration tests
+        run: |
+          uv run python - <<'PY'
+          import sys
+          import unittest
+
+          suite = unittest.defaultTestLoader.discover("tests")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.skipped:
+              sys.exit(1)
+          PY
