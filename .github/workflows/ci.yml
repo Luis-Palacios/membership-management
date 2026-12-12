@@ -37,9 +37,10 @@ jobs:
       CARE_TEST_DATABASE_URL: postgresql+psycopg://members_app:members_app_ci@127.0.0.1:5432/members_test
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v5
+      # setup-uv stopped publishing major tags at v8: pin the full version tag.
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
           python-version: "3.14"
