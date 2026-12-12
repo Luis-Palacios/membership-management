@@ -16,7 +16,7 @@ dependencies = [
     # Deferred: SQLAlchemy 2.1 changes how the session flushes SQL-expression values (a resolve
     # trips ck_report_conversations_resolved_columns_match_status) and its row typing breaks ~24
     # ty checks. Lift the cap in its own change.
-    "sqlalchemy>=2.0.52,<2.1",
+    "sqlalchemy>=2.0.59,<2.1",
     "tzdata>=2026.6",
 ]
 
