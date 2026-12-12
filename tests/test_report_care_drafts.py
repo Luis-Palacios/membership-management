@@ -30,7 +30,7 @@ from membership_management.data.small_groups.models import (
 )
 
 if TYPE_CHECKING:
-    from httpx import Response
+    from httpx2 import Response
 
     from membership_management.data.members.models import Member
 
@@ -298,7 +298,7 @@ class SubmitTest(_Base):
         self.assertIn("detail", body)
 
         self.db.expire_all()
-        self.assertEqual(ReportStatus.DRAFT, self.db.get(SmallGroupReport, self.report.id).status)  # ty: ignore[unresolved-attribute]
+        self.assertEqual(ReportStatus.DRAFT, self.db.get(SmallGroupReport, self.report.id).status)  # ty: ignore[missing-union-attribute]
         self.assertEqual(0, self.db.scalar(select(func.count()).select_from(CareLogEntry)))
         self.assertEqual(2, self.db.scalar(select(func.count()).select_from(ReportCareDraft)))
         self.assertIn(good["id"], set(self.db.scalars(select(ReportCareDraft.id))))

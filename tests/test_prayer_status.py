@@ -12,7 +12,7 @@ from membership_management.api.church_time import church_today
 from membership_management.data.prayer.models import PrayerRequestUpdate, PrayerStatus, PrayerVisibility
 
 if TYPE_CHECKING:
-    from httpx import Response
+    from httpx2 import Response
 
 
 class StatusTest(PrayerRoutesTestCase):

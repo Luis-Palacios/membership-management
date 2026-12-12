@@ -17,7 +17,7 @@ from membership_management.data.care.services import CareLogInvalidError, entrie
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from httpx import Response
+    from httpx2 import Response
 
     from membership_management.data.members.models import Member
 

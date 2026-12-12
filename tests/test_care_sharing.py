@@ -60,13 +60,13 @@ class TestCareSharingConfigAndSchema(unittest.TestCase):
     def test_flag_requires_internal_api_token_and_enables_worker(self) -> None:
         with self.assertRaises(ValueError):
             NotificationSettings(
-                environment="local",
+                ENVIRONMENT="local",
                 auth_server_url="http://localhost:5000",
                 care_log_share_notifications_enabled=True,
                 internal_api_token=None,
             )
         s = NotificationSettings(
-            environment="local",
+            ENVIRONMENT="local",
             auth_server_url="http://localhost:5000",
             care_log_share_notifications_enabled=True,
             push_notifications_enabled=False,

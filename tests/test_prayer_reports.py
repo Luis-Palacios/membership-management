@@ -19,7 +19,7 @@ from membership_management.data.prayer.models import (
 from membership_management.data.small_groups.models import SmallGroupReportItem
 
 if TYPE_CHECKING:
-    from httpx import Response
+    from httpx2 import Response
 
 MEETING = "2026-12-03"
 

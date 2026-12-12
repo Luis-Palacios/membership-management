@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 import anyio
@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
     # anyio's thread-pool limiter is per-event-loop, so it can only be set
     # from inside a running event loop -- this startup hook is that place.
     # Bounds concurrent sync (`def`) route handlers/dependencies; see the

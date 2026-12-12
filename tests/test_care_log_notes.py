@@ -33,7 +33,7 @@ from membership_management.data.care.services import (
 )
 
 if TYPE_CHECKING:
-    from httpx import Response
+    from httpx2 import Response
 
     from membership_management.data.care.models import CareLogEntry
     from membership_management.data.members.models import Member

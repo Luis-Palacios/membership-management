@@ -15,7 +15,7 @@ will sit under it. Raw SQL (`text(...)`) and Core statements on a `Table` bypass
 must name `church_id` themselves.
 """
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
@@ -84,7 +84,7 @@ def reset_current_church(token: Token[ChurchContext | None]) -> None:
 
 
 @contextmanager
-def use_church(church: "Church | ChurchContext") -> Iterator[ChurchContext]:
+def use_church(church: "Church | ChurchContext") -> Generator[ChurchContext]:
     """Work as this church inside the block (worker steps, scripts, tests)."""
     token = set_current_church(church)
     try:

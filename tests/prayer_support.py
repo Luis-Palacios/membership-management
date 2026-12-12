@@ -23,7 +23,7 @@ from membership_management.data.small_groups.models import ReportStatus, SmallGr
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from httpx import Response
+    from httpx2 import Response
 
     from membership_management.data.members.models import Member
     from membership_management.data.small_groups.models import SmallGroup
